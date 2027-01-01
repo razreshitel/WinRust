@@ -191,7 +191,7 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             KillTimer(hwnd, wp);
             InvalidateRect(hwnd, null(), 0);
         }
-        WM_TIMER if wp == dock::EDGE_TIMER => update(BAR.load(Relaxed) as HWND),
+        WM_TIMER if wp == dock::EDGE_TIMER => { update(BAR.load(Relaxed) as HWND); }
         WM_TIMER if wp == dock::WALL_TIMER => dock::refresh(hwnd),
         WM_TIMER if wp == dock_anim::ANIM_TIMER => dock_anim::step(hwnd),
         WM_SETTINGCHANGE if wp == 0x14 && crate::mac_dock() => _ = SetTimer(hwnd, dock::WALL_TIMER, 700, None), // the wallpaper, once it is on screen
