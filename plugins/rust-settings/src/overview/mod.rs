@@ -4,11 +4,12 @@
 
 use super::*;
 mod layout;
+mod network_badge;
 mod paint;
 mod state;
 
 use layout::{Layout, layout};
-pub(super) use paint::{connected_text, paint, subtitle, title};
+pub(super) use paint::{paint, subtitle, title};
 use state::{DISP, SNAP};
 pub(super) use state::{Badge, badge, read_display, refresh, set_volume, take};
 

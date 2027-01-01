@@ -191,7 +191,8 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
             if !e.name.is_empty() || !shown(&row(i)) { return None; }
             let b = overview::badge(e.page)?;
             let w = match &b {
-                overview::Badge::Good(s) | overview::Badge::Plain(s) => text_width(mem, a.fonts[3], s) + p(16),
+                overview::Badge::Plain(s) => text_width(mem, a.fonts[3], s) + p(16),
+                overview::Badge::Network(_) => p(24),
                 _ => p(18),
             };
             Some((i, b, w))
@@ -248,8 +249,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
             }
             for (i, b, w) in &badges {
                 match b {
-                    overview::Badge::Good(_) => glass::fill_rounded_on(g, pill(*i, *w), t.online.unwrap_or(t.good), if t.themed { winrust_common::style::atmos::ONLINE_TINT } else { 0.18 }, rd(20)),
-                    overview::Badge::Plain(_) => glass::fill_rounded_on(g, pill(*i, *w), t.fg, 0.12, rd(20)),
+                    overview::Badge::Plain(_) | overview::Badge::Network(_) => glass::fill_rounded_on(g, pill(*i, *w), t.fg, 0.12, rd(20)),
                     _ => {}
                 }
             }
@@ -273,7 +273,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
         for (i, b, w) in &badges {
             let r = pill(*i, *w);
             match b {
-                overview::Badge::Good(s) => ink.body(12.0, s, r, t.online.unwrap_or_else(|| good(t)), DT_CENTER),
+                overview::Badge::Network(n) => ink.icon(14.0, n.glyph(), r, if n.limited() { warn(t) } else { mix(t.dim, t.fg, 0.5) }, DT_CENTER),
                 overview::Badge::Plain(s) => ink.body(12.0, s, r, mix(t.dim, t.fg, 0.5), DT_CENTER),
                 overview::Badge::Ok => ink.icon(14.0, "\u{E73E}", r, good(t), DT_CENTER),
                 overview::Badge::Warn => ink.icon(14.0, "\u{E7BA}", r, warn(t), DT_CENTER),

@@ -1,6 +1,7 @@
 //! What the overview shows: the selected display, and a `Snap` of everything slower to read.
 
 use super::layout::segments;
+use super::network_badge::{self, NetworkBadge};
 use super::*;
 use std::sync::{
     Arc, Mutex,
@@ -30,6 +31,7 @@ pub(super) struct Net {
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Snap {
     pub(super) net: Option<Net>, // the connection in use
+    pub(super) network_badge: Option<NetworkBadge>,
     pub(super) disk: Option<(char, u64, u64)>, // the system drive: letter, free (see `shown_free`), total
     pub(super) power: String,
     pub(super) volume: Option<f32>,
@@ -55,7 +57,9 @@ fn shown_free(free: u64, total: u64) -> u64 {
 
 impl Snap {
     fn read() -> Snap {
-        let up = net::adapters().into_iter().filter(|a| a.up).min_by_key(|a| a.internet != Some(true)); // the one that is online, not a virtual one
+        let adapters = net::adapters();
+        let network_badge = Some(network_badge::read(&adapters));
+        let up = adapters.into_iter().filter(|a| a.up).min_by_key(|a| a.internet != Some(true)); // the one that is online, not a virtual one
         let net = up.map(|a| Net {
             wifi: a.wifi,
             name: if a.wifi { wifi::list().into_iter().find(|n| n.connected).map(|n| n.ssid) } else { None }.unwrap_or_else(|| a.status()),
@@ -66,6 +70,7 @@ impl Snap {
         let disk = drives.iter().find(|d| d.0 == sys).or(drives.first()).map(|&(letter, free, total)| (letter, shown_free(free, total), total));
         Snap {
             net,
+            network_badge,
             disk,
             power: [power::percent().map(|p| format!("{p}%")), Some(power::plan_text())].into_iter().flatten().collect::<Vec<_>>().join(" • "),
             volume: audio::volume(audio::Src::Out),
@@ -135,7 +140,7 @@ pub(crate) fn read_display() {
 
 /// What the sidebar shows at the right of a page.
 pub(crate) enum Badge {
-    Good(String),
+    Network(NetworkBadge),
     Plain(String),
     Ok,
     Warn,
@@ -143,7 +148,7 @@ pub(crate) enum Badge {
 
 pub(crate) fn badge(page: usize) -> Option<Badge> {
     match page {
-        NET_PAGE => SNAP.with_borrow(|s| s.net.as_ref().map(|n| if n.good { Badge::Good(connected_text().into()) } else { Badge::Warn })),
+        NET_PAGE => SNAP.with_borrow(|s| s.network_badge.map(Badge::Network)),
         BT_PAGE => {
             let n = bt::connected_count();
             (n > 0).then(|| Badge::Plain(n.to_string()))
