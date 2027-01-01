@@ -59,6 +59,29 @@ pub(crate) fn portable_crumbs(dir: &Path) -> Option<Vec<(String, PathBuf)>> {
     Some(out)
 }
 
+// No-media errors are authoritative; unknown devices stay visible.
+fn drive_visible(kind: u32, media_error: Option<u32>) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_NOT_READY, ERROR_NO_MEDIA_IN_DRIVE};
+    kind != 5 || !matches!(media_error, Some(ERROR_NOT_READY | ERROR_NO_MEDIA_IN_DRIVE))
+}
+
+fn optical_media_error(letter: char) -> Option<u32> {
+    use windows_sys::Win32::{Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{CreateFileW, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE, OPEN_EXISTING},
+        System::{IO::DeviceIoControl, Ioctl::IOCTL_STORAGE_CHECK_VERIFY2}};
+    unsafe {
+        let device = w(&format!(r"\\.\{letter}:"));
+        let h = CreateFileW(device.as_ptr(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(), OPEN_EXISTING, 0, ptr::null_mut());
+        if h == INVALID_HANDLE_VALUE { return Some(GetLastError()); }
+        let (mut generation, mut returned) = (0u32, 0u32);
+        let ok = DeviceIoControl(h, IOCTL_STORAGE_CHECK_VERIFY2, ptr::null(), 0, (&raw mut generation).cast(), 4, &mut returned, ptr::null_mut());
+        let error = (ok == 0).then(|| GetLastError());
+        CloseHandle(h);
+        error
+    }
+}
+
 pub(crate) fn drive_inventory() -> Vec<Drive> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
     let mut drives = Vec::new();
@@ -69,7 +92,9 @@ pub(crate) fn drive_inventory() -> Vec<Drive> {
             let letter = (b'A' + i as u8) as char;
             let root = format!("{letter}:\\");
             let path = w(&root);
-            let (kind, icon) = match GetDriveTypeW(path.as_ptr()) {
+            let drive_type = GetDriveTypeW(path.as_ptr());
+            if !drive_visible(drive_type, if drive_type == 5 { optical_media_error(letter) } else { None }) { continue; }
+            let (kind, icon) = match drive_type {
                 2 => (t!("Съёмный диск", "Removable drive", ar: "محرك أقراص قابل للإزالة", ja: "リムーバブル ドライブ", pt: "Unidade removível", zh: "可移动驱动器", es: "Unidad extraíble", tw: "卸除式磁碟機", uk: "Знімний диск", fr: "Lecteur amovible", de: "Wechseldatenträger", tr: "Çıkarılabilir sürücü", pl: "Dysk wymienny"), SIID_DRIVEREMOVE),
                 3 => (t!("Локальный диск", "Local disk", ar: "قرص محلي", ja: "ローカル ディスク", pt: "Disco local", zh: "本地磁盘", es: "Disco local", de: "Lokaler Datenträger", fr: "Disque local", tr: "Yerel disk", tw: "本機磁碟", uk: "Локальний диск", pl: "Dysk lokalny"), SIID_DRIVEFIXED),
                 4 => (t!("Сетевой диск", "Network drive", ar: "محرك أقراص الشبكة", ja: "ネットワーク ドライブ", pt: "Unidade de rede", zh: "网络驱动器", es: "Unidad de red", tw: "網路磁碟機", uk: "Мережевий диск", fr: "Lecteur réseau", de: "Netzlaufwerk", tr: "Ağ sürücüsü", pl: "Dysk sieciowy"), SIID_DRIVENET),
@@ -356,5 +381,27 @@ mod nav_tab_tests {
 
         super::DRIVES.take();
         super::DEVICES.take();
+    }
+}
+
+#[cfg(test)]
+mod optical_tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::{ERROR_NOT_READY, ERROR_NO_MEDIA_IN_DRIVE, ERROR_ACCESS_DENIED, ERROR_MEDIA_CHANGED};
+    #[test]
+    fn empty_optical_only_is_hidden_and_media_appears_after_refresh() {
+        assert!(!drive_visible(5, Some(ERROR_NOT_READY)));
+        assert!(!drive_visible(5, Some(ERROR_NO_MEDIA_IN_DRIVE)));
+        assert!(drive_visible(5, None));
+        assert!(drive_visible(5, Some(ERROR_ACCESS_DENIED)));
+        assert!(drive_visible(5, Some(ERROR_MEDIA_CHANGED)));
+        for kind in 2..=6 {
+            if kind != 5 { assert!(drive_visible(kind, Some(ERROR_NOT_READY))); }
+        }
+        let inventory = |media_error| [(3, None), (2, Some(ERROR_NOT_READY)), (5, media_error), (4, None)]
+            .into_iter().filter(|(k, e)| drive_visible(*k, *e)).map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(inventory(Some(ERROR_NO_MEDIA_IN_DRIVE)), [3, 2, 4]);
+        assert_eq!(inventory(None), [3, 2, 5, 4]);
+        assert_eq!(inventory(Some(ERROR_NOT_READY)), [3, 2, 4]);
     }
 }
