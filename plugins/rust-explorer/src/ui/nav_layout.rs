@@ -132,6 +132,10 @@ pub(crate) fn docked_drives(rows: &[NavItem], height: i32, scroll: i32) -> Optio
     if count <= 1 { return None; }
     let top = height - sc(8) - rows[first..first + count].iter().map(nav_h).sum::<i32>();
     if top < sc(8 + compact::cur().nav_row * 2) { return None; }
+    // Never hide Quick access pins behind the dock.
+    let pin_end = (FIRST_PIN + PIN_COUNT.get()).min(first);
+    let pins_height = sc(8) + rows[..pin_end].iter().map(nav_h).sum::<i32>();
+    if pin_end > FIRST_PIN && pins_height > top { return None; }
     let normal = sc(8) - scroll + rows[..first].iter().map(nav_h).sum::<i32>();
     (normal > top).then_some((first, top))
 }
@@ -178,6 +182,28 @@ pub(crate) fn nav_row_at(y: i32) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_drive_block_cannot_hide_quick_access_pins_at_startup() {
+        let _guard = compact::TESTING.lock().unwrap_or_else(|e| e.into_inner());
+        set_dpi(120);
+        let row = |p: &str, cap| NavItem { path: p.into(), title: String::new(), glyph: "", cap, sec: None };
+        let mut rows = vec![row("", None), row(crate::HOME, None)];
+        rows.extend((0..11).map(|_| row("pin", None)));
+        rows.extend([row("RECENT", None), row(crate::BIN, None), row(THIS_PC, None), row("", None),
+            row("C:", Some((1, 2))), row("D:", Some((1, 2))), row("E:", Some((1, 2))),
+            row("F:", Some((1, 2))), row("G:", None), row("H:", Some((1, 2))),
+            row("", None), row("device", None), row("", None), row(crate::NETWORK, None), row(MAPDRIVE, None)]);
+        PIN_COUNT.set(11);
+        let view = 766;
+        assert_eq!(docked_drives(&rows, view, 0), None);
+        let visible: Vec<_> = pane_rows(&rows, view, 0).map(|(i, _, _)| i).collect();
+        assert!((FIRST_PIN..FIRST_PIN + 11).all(|i| visible.contains(&i)));
+        let scroll = nav_clamp(0, i32::MAX, rows.iter().map(nav_h).sum::<i32>() + sc(16), view);
+        assert!(pane_rows(&rows, view, scroll).any(|(_, it, _)| it.path.as_os_str() == MAPDRIVE));
+        PIN_COUNT.set(0);
+        set_dpi(96);
+    }
 
     #[test]
     fn drives_keep_their_capacity_and_click_area_in_folders_and_this_pc() {
