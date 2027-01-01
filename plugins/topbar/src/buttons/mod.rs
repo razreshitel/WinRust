@@ -46,6 +46,14 @@ pub(crate) use layout::{layout, layout_with_inset, client_layout, system_center,
 #[cfg(test)]
 use build::note_seen;
 
+pub(crate) fn foreground_seen_index(wins: &[HWND], foreground: Option<HWND>) -> Option<usize> {
+    let fg = foreground?;
+    if !wins.contains(&fg) { return None; }
+    let mut stable = wins.to_vec();
+    in_seen_order(&mut stable);
+    stable.iter().position(|&w| w == fg)
+}
+
 /// The window that cycling through a button's windows shows next: the first one while none of them is in front. A pinned
 /// app's `wins` are in z-order, which every switch changes: walked like that, only the top two would take turns.
 pub(crate) fn next_in_group(wins: &[HWND], fg: HWND) -> Option<HWND> {
@@ -85,6 +93,25 @@ mod seen_tests {
         assert!(d.track(0, sc(6), || Some(Window(1))).is_none());
         assert!(d.track(sc(8), 0, || Some(Window(2))).is_some());
         assert!(d.track(0, 0, || Some(Window(1))).is_some()); // reordering can bring the pressed button back under the pointer
+    }
+
+    #[test]
+    fn foreground_follows_preview_order_not_z_order() {
+        use super::{HWND, foreground_seen_index};
+        let [a, b, c, d, x] = [1usize, 2, 3, 4, 9].map(|w| w as HWND);
+        super::build::SEEN.set(vec![1, 2, 3, 4]);
+        for (wins, fg, expected) in [
+            (vec![b, a], b, 1), (vec![a, b], a, 0),
+            (vec![c, b, a], c, 2), (vec![b, a, c], b, 1),
+            (vec![d, c, b], d, 2), (vec![d, b], b, 0),
+        ] {
+            assert_eq!(foreground_seen_index(&wins, Some(fg)), Some(expected));
+            assert_eq!(foreground_seen_index(&wins, None), None);
+            assert_eq!(foreground_seen_index(&wins, Some(x)), None);
+        }
+        super::order_previews(&[b, a]);
+        assert_eq!(foreground_seen_index(&[b, a], Some(b)), Some(0));
+        assert_eq!(foreground_seen_index(&[a, b], Some(a)), Some(1));
     }
 
     #[test]

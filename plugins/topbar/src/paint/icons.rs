@@ -251,28 +251,33 @@ pub(crate) fn set_mark_color(exe: &str, c: Option<u32>) {
     }
 }
 
-/// The running-app mark in the chosen style (Settings: Running app mark). `r` is the default pill, `along` the button's
-/// length along the bar. Returns false when nothing was drawn or the mark is not the pill (no second pill next to it).
-pub(crate) unsafe fn app_mark(dc: HDC, mut r: RECT, along: i32, wins: &[HWND], col: u32, active: bool, vertical: bool) -> bool {
+/// The running-app marks.
+pub(crate) unsafe fn app_mark(dc: HDC, mut r: RECT, along: i32, wins: &[HWND], col: u32, foreground: Option<usize>, vertical: bool) {
     let style = opt(Opt::IndicatorStyle);
     if style >= 3 || wins.is_empty() {
-        return false;
+        return;
     }
+    let active = foreground.is_some();
     let col = mark_color(wins).map_or(col, |c| if active { c } else { mix(pal().bg, c, 0.65) });
+    if wins.len() > 1 && style <= 1 {
+        let (start, end) = if vertical { (r.top, r.bottom) } else { (r.left, r.right) };
+        let center2 = start + end + (along - start - end).rem_euclid(2);
+        let dash = if style == 1 { sc(6) } else { end - start };
+        for (start, end) in group_mark_ranges(center2, along - sc(4), wins.len(), foreground, sc(4), sc(2), dash).into_iter().flatten() {
+            if vertical { (r.top, r.bottom) = (start, end); } else { (r.left, r.right) = (start, end); }
+            fill(dc, r, col, sc(3));
+        }
+        return;
+    }
     if style != 0 {
         let len = if style == 1 { sc(if active { 6 } else { 4 }) } else { along - sc(10) }.max(1);
         if vertical { let m = (r.top + r.bottom) / 2; (r.top, r.bottom) = (m - len / 2, m - len / 2 + len) } else { let m = (r.left + r.right) / 2; (r.left, r.right) = (m - len / 2, m - len / 2 + len) }
     }
     fill(dc, r, col, sc(3));
-    style == 0
 }
 
-/// The pill under a compact button: `app_mark`, and a second, shorter pill when more than one window is behind it.
-pub(crate) unsafe fn app_pill(dc: HDC, r: RECT, along: i32, wins: &[HWND], col: u32, active: bool) {
-    if app_mark(dc, r, along, wins, col, active, false) && wins.len() > 1 {
-        let col = mark_color(wins).map_or(col, |c| if active { c } else { mix(pal().bg, c, 0.65) });
-        fill(dc, RECT { left: r.right + sc(2), right: r.right + sc(5), ..r }, col, sc(3));
-    }
+pub(crate) unsafe fn app_pill(dc: HDC, r: RECT, along: i32, wins: &[HWND], col: u32, foreground: Option<usize>) {
+    app_mark(dc, r, along, wins, col, foreground, false);
 }
 
 /// A red pill with a number over the icon's top right corner.

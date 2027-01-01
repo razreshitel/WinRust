@@ -15,6 +15,7 @@ mod bar;
 mod frosted;
 mod icons;
 mod focus;
+mod marks;
 mod logo;
 mod scope;
 mod side_clock;
@@ -37,6 +38,7 @@ thread_local! {
 pub(crate) use bar::paint;
 pub(crate) use focus::{active_button, app_emphasis};
 pub(crate) use vertical::side_button_bg;
+pub(crate) use marks::group_mark_ranges;
 pub(crate) use icons::{
     CHARGING, SAVER, app_mark, app_pill, battery_color, battery_level, battery_moves, bolt, clear_exe_icons, fill, icon_of, mark_colors, set_mark_color,
     task_icon, text, tray_attention,

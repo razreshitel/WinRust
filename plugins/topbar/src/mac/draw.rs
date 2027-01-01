@@ -96,8 +96,16 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let w = if act { sc(14).min((l.bw - sc(4)).max(sc(5))) } else { sc(5).min((l.bw - sc(2)).max(sc(3))) } as f32;
                 let t = (sc(4) as f32 * 0.5).max(2.0);
-                let (c, a) = if att { (pal().accent, 1.0) } else { (ink, if act { 0.78 } else if min { 0.3 } else { 0.46 }) };
-                fill_round(dc, cx - w / 2.0, h as f32 - sc(5) as f32 * 0.5 - t, w, t, t / 2.0, c, a);
+                let a = if act { 0.78 } else if min { 0.3 } else { 0.46 };
+                let y = h as f32 - sc(5) as f32 * 0.5 - t;
+                if b.wins.len() == 1 {
+                    fill_round(dc, cx - w / 2.0, y, w, t, t / 2.0, ink, a);
+                } else {
+                    let foreground = crate::buttons::foreground_seen_index(&b.wins, act.then_some(fg));
+                    for (left, right) in crate::paint::group_mark_ranges((cx * 2.0).round() as i32, l.bw - sc(4), b.wins.len(), foreground, t.round() as i32, sc(2), w.round() as i32).into_iter().flatten() {
+                        fill_round(dc, left as f32, y, (right - left) as f32, t, t / 2.0, ink, a);
+                    }
+                }
             }
         }
     });

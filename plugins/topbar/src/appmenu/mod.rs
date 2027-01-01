@@ -81,7 +81,9 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
     };
     let mut items: Vec<(fly::MItem, A)> = Vec::with_capacity(8 + wins.len().min(6));
     if wins.len() > 1 {
-        for &w in wins.iter().take(6) {
+        let mut stable = wins.clone();
+        crate::buttons::in_seen_order(&mut stable);
+        for &w in stable.iter().take(6) {
             items.push((fly::MItem { icon: icon_of(w), ..fly::MItem::new(win_title(w)).closable() }, A::Win(w)));
         }
     }
