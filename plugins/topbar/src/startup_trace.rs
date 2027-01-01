@@ -1,5 +1,7 @@
 use std::fmt::Arguments;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
+use std::path::Path;
+use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -26,15 +28,80 @@ fn write_rows(out: &mut impl Write, rows: &Mutex<Vec<String>>, label: &str) -> i
     Ok(())
 }
 
-pub(crate) fn begin() {
-    if START.get().is_some() || !crate::appdata_file("topbar-startup-diagnostics.txt").is_file() { return; }
-    let path = crate::appdata_file("topbar-startup-diagnostics.log");
-    let Ok(mut file) = winrust_common::user_fs::run(|| {
-        OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ).open(&path)
-    }) else { return; };
+fn debug(message: &str) {
+    let line = format!("WinRust startup trace: {message}");
+    let wide: Vec<u16> = line.encode_utf16().chain([0]).collect();
+    unsafe { OutputDebugStringW(wide.as_ptr()); }
+}
+
+fn marker_check(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => true,
+        Ok(_) => { debug("marker is not a file"); false }
+        Err(e) => { debug(&format!("marker metadata error kind={:?} raw={:?}", e.kind(), e.raw_os_error())); false }
+    }
+}
+
+fn open_trace(path: &Path) -> Result<File, i32> {
+    match winrust_common::launch::with_user_rights(|| {
+        OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ).open(path)
+    }) {
+        None => { debug("user token unavailable"); Err(12) }
+        Some(Err(e)) => { debug(&format!("file open error kind={:?} raw={:?}", e.kind(), e.raw_os_error())); Err(13) }
+        Some(Ok(file)) => Ok(file),
+    }
+}
+
+fn arm(file: &mut File) -> bool {
     let wall_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    if writeln!(file, "trace armed unix_ms={wall_ms} pid={}", std::process::id()).and_then(|_| file.flush()).is_err() { return; }
+    match writeln!(file, "trace armed unix_ms={wall_ms} pid={}", std::process::id()).and_then(|_| file.flush()) {
+        Ok(()) => true,
+        Err(e) => { debug(&format!("header write error kind={:?} raw={:?}", e.kind(), e.raw_os_error())); false }
+    }
+}
+
+pub(crate) fn self_test() -> i32 {
+    let Some(appdata) = std::env::var_os("APPDATA") else { return 65; };
+    let root = std::path::PathBuf::from(appdata);
+    if !root.is_absolute() || !root.is_dir() { return 65; }
+    let pid = std::process::id();
+    let marker = root.join(format!("topbar-startup-selftest-{pid}.txt"));
+    let log = root.join(format!("topbar-startup-selftest-{pid}.log"));
+    let m = match open_trace(&marker) {
+        Ok(m) => m,
+        Err(code) => return code,
+    };
+    drop(m);
+    let status = if !marker_check(&marker) {
+        11
+    } else {
+        match open_trace(&log) {
+            Err(code) => code,
+            Ok(mut file) => {
+                let rows = Mutex::new(vec!["000001 ms self-test".into()]);
+                let code = if !arm(&mut file) { 14 }
+                    else if write_rows(&mut file, &rows, "self-test").is_err() { 15 }
+                    else { 0 };
+                drop(file);
+                let read = std::fs::read_to_string(&log);
+                let valid = read.is_ok_and(|s| s.starts_with("trace armed ") && s.contains("trace self-test complete rows=1"));
+                if winrust_common::user_fs::remove_file(&log).is_err() { 17 }
+                else if code != 0 { code }
+                else if !valid { 16 }
+                else { 0 }
+            }
+        }
+    };
+    if winrust_common::user_fs::remove_file(&marker).is_err() { 17 } else { status }
+}
+
+pub(crate) fn begin() {
+    if START.get().is_some() || !marker_check(&crate::appdata_file("topbar-startup-diagnostics.txt")) { return; }
+    let path = crate::appdata_file("topbar-startup-diagnostics.log");
+    let Ok(mut file) = open_trace(&path) else { return; };
+    if !arm(&mut file) { return; }
     if START.set(Instant::now()).is_err() { return; }
+    debug("trace armed");
     let fallback = file.try_clone().ok();
     if std::thread::Builder::new().name("startup-trace".into()).spawn(move || {
         std::thread::sleep(WINDOW + Duration::from_secs(1));
@@ -47,6 +114,7 @@ pub(crate) fn begin() {
             let _ = writeln!(file, "trace activation write failed kind={:?}", e.kind());
         }
     }).is_err() {
+        debug("worker launch failed");
         if let Some(mut file) = fallback { let _ = writeln!(file, "trace worker launch failed"); }
     }
 }
