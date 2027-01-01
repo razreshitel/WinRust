@@ -90,11 +90,6 @@ pub(crate) unsafe fn follow_hidden() {
     refresh_windows(); // the buttons follow at once: that display's windows move to the primary bar or back to their own
 }
 
-/// The monitor of `id` (`mon_id`) has a bar of its own. False for one without a taskbar: its windows go on the main bar.
-pub(crate) fn has_bar(id: isize) -> bool {
-    bar_on(&bars(), id).is_some()
-}
-
 /// The bar of the monitor `id` (`mon_id`), by the monitor it was made for: a hidden dock waits on the one below.
 pub(super) fn bar_on(bars: &[(HWND, [i32; 4])], id: isize) -> Option<HWND> {
     let key = |m: [i32; 4]| {
