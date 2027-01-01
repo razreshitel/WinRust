@@ -197,7 +197,9 @@ mod bar_tests {
                 let y = 8 + size / 5 - shift;
                 task_icon(dc, null_mut(), 8, 8, size, false, &[]);
                 assert_eq!(GetPixel(dc, x, y), 0);
-                task_icon(dc, null_mut(), 8, 8, size, true, &[]);
+                task_icon_with_attention_mode(dc, null_mut(), 8, 8, size, true, &[], attention::Mode::Off);
+                assert_eq!(GetPixel(dc, x, y), 0);
+                task_icon_with_attention_mode(dc, null_mut(), 8, 8, size, true, &[], attention::Mode::Steady);
                 assert_eq!(GetPixel(dc, x, y), BAD);
                 assert_eq!(GetPixel(dc, 8 + size / 2, 8 + size / 2), 0);
                 // At 64px and 100% scale the three pixels outside the icon are the rim.

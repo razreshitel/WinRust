@@ -191,6 +191,10 @@ unsafe fn exe_icon_of(h: HWND) -> HICON {
 
 /// Anchor the attention marker to the icon so it follows hover, press and DPI scaling.
 pub(crate) unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: bool, wins: &[HWND]) {
+    task_icon_with_attention_mode(dc, icon, x, y, size, attention, wins, attention_mode());
+}
+
+pub(crate) unsafe fn task_icon_with_attention_mode(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: bool, wins: &[HWND], mode: attention::Mode) {
     if size <= 0 {
         return;
     }
@@ -204,7 +208,7 @@ pub(crate) unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, 
     } else if let Some(n) = discord_for(wins) {
         count_badge(dc, x, y, size, &discord::label(n));
     }
-    if attention && (!badge.is_null() || discord_for(wins).is_none()) { attention_dot(dc, x, y, size); }
+    if mode != attention::Mode::Off && attention && (!badge.is_null() || discord_for(wins).is_none()) { attention_dot(dc, x, y, size); }
     progress::paint(dc, x, y, size, wins, false); // over the overlay icon, whose lower corner it shares
 }
 

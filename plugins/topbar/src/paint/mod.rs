@@ -53,7 +53,7 @@ pub(crate) use surface::{
 };
 pub(crate) use win7::win7_layer;
 #[cfg(test)]
-pub(crate) use icons::parse_mark_colors;
+pub(crate) use icons::{parse_mark_colors, task_icon_with_attention_mode};
 #[cfg(test)]
 pub(crate) use surface::bar_fonts_key;
 #[cfg(test)]

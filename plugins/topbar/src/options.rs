@@ -16,6 +16,24 @@ fn read_opt_file(name: &str) -> Option<u32> {
     std::fs::read_to_string(appdata_file(name)).ok().and_then(|s| s.trim().parse().ok())
 }
 
+pub(super) fn read_attention_mode() -> u32 {
+    attention_file_mode(std::fs::read_to_string(appdata_file(OPTS[Opt::Attention as usize].1)))
+}
+
+fn attention_file_mode(read: std::io::Result<String>) -> u32 {
+    use attention::Mode;
+    match read {
+        Ok(s) => match s.trim_start_matches('\u{feff}').trim().parse::<u32>() {
+            Ok(0) => Mode::Steady as u32,
+            Ok(1) => Mode::Blink as u32,
+            Ok(2) => Mode::Off as u32,
+            _ => Mode::Off as u32,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Mode::Steady as u32,
+        Err(_) => Mode::Off as u32,
+    }
+}
+
 const ISLAND_REST_LINE: u32 = 0;
 const ISLAND_REST_PILL: u32 = 2;
 
@@ -45,7 +63,7 @@ pub(super) fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; OPTS.len()] 
             raw[Opt::IslandSlim as usize],
             raw[Opt::IslandKeepOpen as usize],
         );
-        vals[Opt::Attention as usize] = attention::Mode::from_opt(vals[Opt::Attention as usize]) as u32;
+        vals[Opt::Attention as usize] = read_attention_mode();
         vals.map(Into::into)
     })
 }
@@ -294,6 +312,19 @@ pub(super) fn wide(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attention_file_preserves_default_and_fails_closed() {
+        use std::io::ErrorKind;
+        assert_eq!(attention_file_mode(Err(ErrorKind::NotFound.into())), 0);
+        for (s, expected) in [("0", 0), ("1", 1), ("2", 2), ("\u{feff}2\r\n", 2), ("", 2), ("invalid", 2), ("3", 2)] {
+            assert_eq!(attention_file_mode(Ok(s.into())), expected);
+        }
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::InvalidData, ErrorKind::Interrupted] {
+            assert_eq!(attention_file_mode(Err(kind.into())), 2);
+        }
+        assert_eq!([Ok("2".into()), Err(ErrorKind::PermissionDenied.into()), Ok("".into()), Ok("2".into())].map(attention_file_mode), [2; 4]);
+    }
 
     #[test]
     fn screenshot_region_is_opt_in_and_style_independent() {
