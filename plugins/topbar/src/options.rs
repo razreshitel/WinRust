@@ -12,14 +12,32 @@ pub(super) fn appdata_file(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(name)
 }
 
-fn read_opt_file(name: &str) -> Option<u32> {
-    std::fs::read_to_string(appdata_file(name)).ok().and_then(|s| s.trim().parse().ok())
+pub(super) fn read_numeric_opts(previous: Option<&[u32; OPTS.len()]>) -> [u32; OPTS.len()] {
+    // One borrowed user token for all files, just as their writes use the interactive user's rights.
+    let reads = winrust_common::user_fs::run(|| Ok(OPTS.map(|(_, f)| std::fs::read_to_string(appdata_file(f)))))
+        .unwrap_or_else(|e| std::array::from_fn(|_| Err(e.kind().into())));
+    resolve_numeric_opts(reads, previous)
 }
 
-pub(super) fn read_attention_mode(previous: Option<u32>) -> u32 {
-    let path = appdata_file(OPTS[Opt::Attention as usize].1);
-    let read = winrust_common::user_fs::run(|| std::fs::read_to_string(&path));
-    attention_file_mode(read, previous)
+fn resolve_numeric_opts(reads: [std::io::Result<String>; OPTS.len()], previous: Option<&[u32; OPTS.len()]>) -> [u32; OPTS.len()] {
+    let mut raw = [None; OPTS.len()];
+    for (i, read) in reads.into_iter().enumerate() {
+        raw[i] = numeric_file_mode(OPTS[i].0, read, previous.map(|p| p[i]));
+    }
+    let mut vals = raw.map(|v| v.unwrap_or(0));
+    vals[Opt::IslandRest as usize] = resolve_island_rest(raw[Opt::IslandRest as usize], raw[Opt::IslandSlim as usize], raw[Opt::IslandKeepOpen as usize]);
+    vals
+}
+
+fn numeric_file_mode(o: Opt, read: std::io::Result<String>, previous: Option<u32>) -> Option<u32> {
+    if matches!(o, Opt::Attention) { return Some(attention_file_mode(read, previous)); }
+    match read {
+        Ok(s) => s.trim_start_matches('\u{feff}').trim().parse::<u32>().ok()
+            .filter(|&v| !matches!(o, Opt::OwnMonitor) || v <= 1).or(previous),
+        // Missing files intentionally mean defaults (reset/import); access failures must not erase a live preference.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => previous,
+    }
 }
 
 fn attention_file_mode(read: std::io::Result<String>, previous: Option<u32>) -> u32 {
@@ -57,17 +75,7 @@ fn resolve_island_rest(rest: Option<u32>, slim: Option<u32>, keep_open: Option<u
 }
 
 pub(super) fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; OPTS.len()] {
-    OPT_VALS.get_or_init(|| {
-        let raw = OPTS.map(|(_, f)| read_opt_file(f));
-        let mut vals = raw.map(|v| v.unwrap_or(0));
-        vals[Opt::IslandRest as usize] = resolve_island_rest(
-            raw[Opt::IslandRest as usize],
-            raw[Opt::IslandSlim as usize],
-            raw[Opt::IslandKeepOpen as usize],
-        );
-        vals[Opt::Attention as usize] = read_attention_mode(None);
-        vals.map(Into::into)
-    })
+    OPT_VALS.get_or_init(|| read_numeric_opts(None).map(Into::into))
 }
 
 pub(crate) fn opt(o: Opt) -> u32 {
@@ -351,6 +359,27 @@ mod tests {
         assert_eq!(attention_file_mode(Err(ErrorKind::NotFound.into()), Some(2)), 2);
         assert_eq!(attention_file_mode(Ok("0".into()), Some(2)), 0);
         assert_eq!(attention_file_mode(Err(ErrorKind::NotFound.into()), None), 0);
+    }
+
+    #[test]
+    fn numeric_reload_distinguishes_reset_from_unreadable_file() {
+        use std::io::ErrorKind;
+        let mut old = [0; OPTS.len()];
+        old[Opt::OwnMonitor as usize] = 1;
+        old[Opt::PreviewDelay as usize] = 2;
+        old[Opt::Attention as usize] = 0;
+        let mut reads = std::array::from_fn(|_| Err(ErrorKind::NotFound.into()));
+        reads[Opt::OwnMonitor as usize] = Err(ErrorKind::PermissionDenied.into());
+        reads[Opt::PreviewDelay as usize] = Ok("invalid".into());
+        reads[Opt::Attention as usize] = Err(ErrorKind::PermissionDenied.into());
+        let next = resolve_numeric_opts(reads, Some(&old));
+        assert_eq!(next[Opt::OwnMonitor as usize], 1);
+        assert_eq!(next[Opt::PreviewDelay as usize], 2);
+        assert_eq!(next[Opt::Attention as usize], 2);
+        assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("2".into()), Some(1)), Some(1));
+        assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("0".into()), Some(1)), Some(0));
+        assert_eq!(numeric_file_mode(Opt::OwnMonitor, Err(ErrorKind::NotFound.into()), Some(1)), None);
+        assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("\u{feff}1\r\n".into()), None), Some(1));
     }
 
     #[test]
