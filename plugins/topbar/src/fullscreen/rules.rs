@@ -1,6 +1,42 @@
 //! When a fullscreen window counts as left, with no Windows call.
 
 const FRONT_STABLE_MS: u64 = 200;
+pub(super) const WINDOWED_EXIT_MS: u32 = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct WindowedExit {
+    sample: (isize, [i32; 4]),
+    since: u64,
+}
+
+pub(super) fn ordinary_front_confirmed(old_still_covering: bool, stable_ms: u64) -> bool {
+    !old_still_covering || stable_ms >= FRONT_STABLE_MS
+}
+
+pub(super) fn quns_has_window_evidence(covers: bool, exclusive: bool, tracked: bool) -> bool {
+    covers || exclusive || tracked
+}
+
+pub(super) fn windowed_restore_rect(window: [i32; 4], monitor: [i32; 4]) -> bool {
+    let [l, t, r, b] = window;
+    let [ml, mt, mr, mb] = monitor;
+    let (w, h) = (r - l, b - t);
+    let (mw, mh) = (mr - ml, mb - mt);
+    mw > 0 && mh > 0 && w >= (mw / 4).max(64) && h >= (mh / 4).max(64)
+        && (w <= mw - 24 || h <= mh - 24)
+        && l >= ml - 16 && t >= mt - 16 && r <= mr + 16 && b <= mb + 16
+}
+
+pub(super) fn advance_windowed_exit(previous: Option<WindowedExit>, sample: Option<(isize, [i32; 4])>, now: u64) -> (Option<WindowedExit>, bool) {
+    let Some(sample) = sample else { return (None, false); };
+    let candidate = previous.filter(|p| p.sample == sample).unwrap_or(WindowedExit { sample, since: now });
+    let stable = now.saturating_sub(candidate.since) >= u64::from(WINDOWED_EXIT_MS);
+    (Some(candidate), stable)
+}
+
+pub(super) fn fs_poll_period(enabled: bool, windowed_candidate: bool) -> u32 {
+    if !enabled { 0 } else if windowed_candidate { WINDOWED_EXIT_MS } else { 250 }
+}
 
 /// A full screen window that is minimized or hidden while another program's window holds the front has been left (Win key,
 /// Win+D, the game stepped aside): no game mode switch looks like that, so the bar need not wait out the settling time.
@@ -77,6 +113,47 @@ pub(crate) fn raise_bars_for(open: Option<crate::fly::Kind>, on_bar_monitor: boo
 mod tests {
     use super::{FgSample, cloaked_on_other_desktop, fg_needs_exclusive_sample, flyout_holds_bar, needs_fs_poll, raise_bars_for, shell_hook_checks_fullscreen, win_event_checks_fullscreen};
     use crate::fly::Kind;
+
+    #[test]
+    fn covering_game_requires_stable_ordinary_foreground() {
+        use super::ordinary_front_confirmed;
+        assert!(ordinary_front_confirmed(false, 0));
+        assert!(!ordinary_front_confirmed(true, 0));
+        assert!(!ordinary_front_confirmed(true, 199));
+        assert!(ordinary_front_confirmed(true, 200));
+    }
+
+    #[test]
+    fn quns_fullscreen_needs_window_evidence() {
+        use super::quns_has_window_evidence;
+        assert!(!quns_has_window_evidence(false, false, false));
+        assert!(quns_has_window_evidence(true, false, false));
+        assert!(quns_has_window_evidence(false, true, false));
+        assert!(quns_has_window_evidence(false, false, true));
+    }
+
+    #[test]
+    fn stable_windowed_restore_uses_short_confirmation_not_mode_switch() {
+        use super::{advance_windowed_exit, windowed_restore_rect, fs_poll_period};
+        let mon = [0, 0, 1920, 1080];
+        let normal = [160, 90, 1760, 990];
+        assert!(windowed_restore_rect(normal, mon));
+        assert!(windowed_restore_rect([-8, -8, 1928, 1040], mon));
+        assert!(!windowed_restore_rect(mon, mon));
+        assert!(!windowed_restore_rect([0, 0, 1, 1], mon));
+        assert!(!windowed_restore_rect([1920, 0, 3500, 960], mon));
+        assert!(!windowed_restore_rect([0, 0, 1920, 1079], mon));
+        let (first, done) = advance_windowed_exit(None, Some((1, normal)), 1_000);
+        assert!(!done);
+        assert_eq!(fs_poll_period(true, first.is_some()), 60);
+        assert!(!advance_windowed_exit(first, Some((1, normal)), 1_059).1);
+        assert!(advance_windowed_exit(first, Some((1, normal)), 1_060).1);
+        assert!(!advance_windowed_exit(first, Some((1, [170, 90, 1760, 990])), 1_060).1);
+        assert!(!advance_windowed_exit(first, Some((2, normal)), 1_060).1);
+        assert_eq!(advance_windowed_exit(first, None, 1_060), (None, false));
+        assert_eq!(fs_poll_period(true, false), 250);
+        assert_eq!(fs_poll_period(false, true), 0);
+    }
 
     #[test]
     fn exclusive_sample_follows_foreground_style_rect_and_monitor_changes() {

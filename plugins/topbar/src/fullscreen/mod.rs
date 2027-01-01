@@ -6,7 +6,8 @@ use super::*;
 thread_local! {
     pub(super) static AUTOHIDE: Cell<autohide::AutoHideState> = const { Cell::new(autohide::AutoHideState::new()) }; // primary bar auto-hide countdown state
     pub(super) static FS_OFF: Cell<u64> = const { Cell::new(0) }; // when a fullscreen window was last missing, ms (0 = it is there)
-    pub(super) static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
+    pub(super) static FS_POLL: Cell<u32> = const { Cell::new(250) };
+    static FS_EXIT_CANDIDATE: Cell<Option<rules::WindowedExit>> = const { Cell::new(None) };
     pub(super) static BAR_REVEAL: Cell<bool> = const { Cell::new(false) }; // explicit taskbar reveal shortcut hold (#2950)
     static FS_MON: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) }; // the monitors FS_WND was full screen on (a spanning window fills several); empty once seen in front as an ordinary window
     static FS_FRONT: Cell<(isize, u64)> = const { Cell::new((0, 0)) }; // the window that holds the front and since when, ms
@@ -17,12 +18,14 @@ mod autohide;
 mod detect;
 mod dock;
 mod exclusive;
+mod location;
 mod rules;
 mod shrunk;
 
 pub(crate) use autohide::{AutoHideState, KeepOpen, classic_menu_on, keep_bar_awake, on_monitor, pointer_over_secondary_popup, primary_keep_open, primary_over_edge, should_dismiss_tray_flyout, step_primary_autohide, tray_in_use};
 pub(crate) use detect::{covers_own_monitor, desktop_class, fullscreen_now, fullscreen_monitors, bare, covers_monitor, is_desktop_class};
 pub(crate) use shrunk::was_fullscreen;
+pub(crate) use location::{FS_LOCATION_CHANGED, on_fullscreen_location};
 pub(crate) use exclusive::{cached_exclusive_ownership, effective_quns, exclusive_fullscreen, exclusive_ownership, quns_exclusive_fullscreen, quns_fullscreen, quns_is_exclusive_fullscreen, sample_exclusive_on_fg, should_query_kernel_ownership};
 #[cfg(test)]
 pub(crate) use detect::keeps_fullscreen;

@@ -222,14 +222,13 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     }
     // Keep the 250 ms watch on while auto-hide/dock/desktop-hide or a fullscreen window is active,
     // so web fullscreen exit is caught promptly even without ABN_FULLSCREENAPP (#3148).
+    if !fs { FS_EXIT_CANDIDATE.set(None); }
     let poll = needs_fs_poll(i18n::style::autohide(), dock(), DESK_HIDE.load(Relaxed), fs || secondary_fs, FS_OFF.get() != 0);
-    if FS_POLL.replace(poll) != poll {
-        if poll {
-            SetTimer(hwnd, 3, 250, None);
-        } else {
-            KillTimer(hwnd, 3);
-        }
+    let period = super::rules::fs_poll_period(poll, FS_EXIT_CANDIDATE.get().is_some());
+    if FS_POLL.replace(period) != period {
+        if period != 0 { SetTimer(hwnd, 3, period, None); } else { KillTimer(hwnd, 3); }
     }
+    super::location::watch_fullscreen_location(fs || secondary_fs);
 }
 
 /// The dock is in the way of the window in front (one dragged down under it): it hides like over the

@@ -179,13 +179,13 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
     if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && super::exclusive::quns_counts(quns, style, true) {
         let covered = window_covered_monitors(fg, &mons);
         if !covered.is_empty() { super::shrunk::note_fullscreen(fg); }
-        let tracked = !covered.is_empty() || cached_exclusive_ownership();
-        let covered = with_own_monitor(covered, m);
-        if tracked {
+        let previously_tracked = fg as isize == FS_WND.get() && FS_MON.with_borrow(|v| !v.is_empty());
+        if super::rules::quns_has_window_evidence(!covered.is_empty(), cached_exclusive_ownership(), previously_tracked) {
+            let covered = with_own_monitor(covered, m);
             FS_WND.set(fg as isize);
             FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
+            return covered;
         }
-        return covered;
     }
     // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
     // Not one that dropped its whole frame, though: that is a browser's video or a player gone full screen
@@ -225,6 +225,7 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
 pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
     if now_fs {
         FS_OFF.set(0);
+        FS_EXIT_CANDIDATE.set(None);
         return true;
     }
     if !FULLSCREEN.load(Relaxed) {
@@ -246,6 +247,7 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
         FS_WND.set(0); FS_MON.with_borrow_mut(|v| v.clear()); FS_OFF.set(0);
         return false;
     }
+    let front = front_of_another_program(w, fg);
     if !w.is_null() && !fg.is_null() && fg != w && !cached_exclusive_ownership()
         && FS_MON.with_borrow(|v| v.contains(&crate::barmon::rect()))
         && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == crate::barmon::hmon() {
@@ -254,9 +256,11 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
         GetWindowThreadProcessId(fg, &mut theirs);
         let style = GetWindowLongW(fg, GWL_STYLE) as u32;
         let ex = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        let old_still_covering = IsWindowVisible(w) != 0 && IsIconic(w) == 0 && covers_own_monitor(w);
         if mine != 0 && theirs != 0 && mine != theirs && theirs != std::process::id()
             && IsWindowVisible(fg) != 0 && IsIconic(fg) == 0 && !desktop_class(fg)
-            && GetWindow(fg, GW_OWNER).is_null() && ordinary_exit_front(style, ex) {
+            && GetWindow(fg, GW_OWNER).is_null() && ordinary_exit_front(style, ex)
+            && super::rules::ordinary_front_confirmed(old_still_covering, front.unwrap_or(0)) {
             FS_OFF.set(0);
             return false;
         }
@@ -264,7 +268,6 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
     // minimized or hidden, and another program's window has held the front for a moment: the user left it, no waiting (a
     // game that only switches modes keeps its window shown)
     let w_hidden = !w.is_null() && IsWindowVisible(w) == 0;
-    let front = front_of_another_program(w, fg);
     if !w.is_null() && left_for_real(IsIconic(w) != 0 || w_hidden, front.is_some(), front.unwrap_or(0)) {
         FS_OFF.set(0);
         return false;
@@ -284,6 +287,15 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
         }
     }
     let now = now_ms();
+    let sample = windowed_exit_sample(w, fg);
+    let (candidate, confirmed) = super::rules::advance_windowed_exit(FS_EXIT_CANDIDATE.get(), sample, now);
+    FS_EXIT_CANDIDATE.set(candidate);
+    if confirmed {
+        FS_WND.set(0);
+        FS_MON.with_borrow_mut(|v| v.clear());
+        FS_OFF.set(0);
+        return false;
+    }
     if FS_OFF.get() == 0 {
         FS_OFF.set(now);
     }
@@ -296,6 +308,20 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
         FS_MON.with_borrow_mut(|v| v.clear());
     }
     false
+}
+
+unsafe fn windowed_exit_sample(w: HWND, fg: HWND) -> Option<(isize, [i32; 4])> {
+    let mon = crate::barmon::rect();
+    if w.is_null() || fg != w || IsWindowVisible(w) == 0 || IsIconic(w) != 0
+        || cached_exclusive_ownership() || quns_exclusive_fullscreen()
+        || !FS_MON.with_borrow(|v| v.contains(&mon))
+        || MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) != crate::barmon::hmon() {
+        return None;
+    }
+    let mut r: RECT = zeroed();
+    if GetWindowRect(w, &mut r) == 0 { return None; }
+    let rect = [r.left, r.top, r.right, r.bottom];
+    super::rules::windowed_restore_rect(rect, mon).then_some((w as isize, rect))
 }
 
 fn ordinary_exit_front(style: u32, ex: u32) -> bool {
