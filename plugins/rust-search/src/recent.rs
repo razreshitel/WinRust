@@ -83,7 +83,11 @@ fn rename_in(f: &Path, old: &str, new: &str) {
 /// Paths of recently opened files, newest first. Some may be gone: see `gone`.
 pub fn paths() -> Vec<String> {
     let Some(f) = history_file() else { return vec![] };
-    read_file(&f).into_iter().map(|(_, p)| p).take(MAX).collect()
+    visible_paths(read_file(&f), &winrust_common::search::excludes())
+}
+
+fn visible_paths(entries: Vec<Entry>, rules: &[winrust_common::search::Exclude]) -> Vec<String> {
+    entries.into_iter().map(|(_, p)| p).filter(|p| !winrust_common::search::hidden(rules, p)).take(MAX).collect()
 }
 
 /// The ones of `paths` that are not there any more. Asks the disks, a sleeping one for seconds: not on the card's thread.
@@ -129,6 +133,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn excluded_history_is_hidden_without_removing_entries() {
+        let entries = vec![(3, r"D:\Hidden\report.txt".into()), (2, r"W:\report.txt".into()), (1, r"D:\Visible\report.txt".into())];
+        let rules = winrust_common::search::parse_excludes("D:\\Hidden\nW:");
+        assert_eq!(visible_paths(entries.clone(), &rules), [r"D:\Visible\report.txt"]);
+        assert_eq!(visible_paths(entries, &[]).len(), 3);
     }
 
     #[test]

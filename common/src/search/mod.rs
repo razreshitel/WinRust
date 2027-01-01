@@ -226,13 +226,30 @@ pub fn ask_all(q: &str) -> Vec<String> {
         .flat_map(|s| s.lines().filter(|l| !l.is_empty() && !l.starts_with("... ")).map(String::from).collect::<Vec<_>>())
         .collect();
     sort_paths(&mut out, q);
-    pin_first(&mut out, q, &pins(), |p| Path::new(p).exists());
+    pin_first_excluding(&mut out, q, pins(), &rules, |p| Path::new(p).exists());
     out
+}
+
+fn pin_first_excluding(paths: &mut Vec<String>, q: &str, mut pins: Vec<String>, rules: &[Exclude], exists: impl Fn(&str) -> bool) {
+    pins.retain(|p| !hidden(rules, p));
+    pin_first(paths, q, &pins, exists);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excluded_pins_do_not_return_to_results() {
+        let pins = vec![r"D:\Hidden\report.txt".into(), r"W:\report.txt".into(), r"D:\Visible\report.txt".into()];
+        let rules = parse_excludes("D:\\Hidden\nW:");
+        let mut paths = Vec::new();
+        pin_first_excluding(&mut paths, "report", pins.clone(), &rules, |_| true);
+        assert_eq!(paths, [r"D:\Visible\report.txt"]);
+        paths.clear();
+        pin_first_excluding(&mut paths, "report", pins, &[], |_| true);
+        assert_eq!(paths.len(), 3);
+    }
 
     #[test]
     fn start_menu_app_on_c_beats_a_drive_results() {
