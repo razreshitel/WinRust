@@ -9,19 +9,17 @@ pub(super) unsafe fn finish_drag(hwnd: HWND, x: i32, y: i32, inside: bool) -> bo
     if let Some(drag) = DRAG_CARD.take() {
         let action = drag.finish(x, y, sc(4).max(1), inside && drag.valid());
         if action == PreviewDragAction::Cancel {
-            super::drag_animation::settle(hwnd, None, None);
+            super::drag_animation::settle(hwnd, None);
             return true;
         }
         if let PreviewDragAction::Drop(source) = action {
-            let (mut cards, mut btns, cx, to) = PV.with_borrow(|p| (p.cards.clone(), p.btns.clone(), p.cx, card_at(&p.rects, x, y)));
+            let (mut cards, to) = PV.with_borrow(|p| (p.cards.clone(), card_at(&p.rects, x, y)));
             let from = cards.iter().position(|c| c.window_hwnd() == Some(source));
             if to.is_some_and(|k| move_card(&mut cards, source, k)) && let Some(f) = from {
-                let b = btns.remove(f);
-                btns.insert(to.unwrap().min(btns.len()), b);
                 crate::buttons::order_previews(&cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>());
-                super::drag_animation::settle(hwnd, to, Some((cards, btns, cx)));
+                super::drag_animation::settle(hwnd, Some((f, to.unwrap())));
             } else {
-                super::drag_animation::settle(hwnd, None, None);
+                super::drag_animation::settle(hwnd, None);
             }
             return true;
         }
