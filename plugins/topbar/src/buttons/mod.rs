@@ -115,6 +115,23 @@ mod seen_tests {
     }
 
     #[test]
+    fn explicit_cycle_follows_dragged_preview_order() {
+        use super::{HWND, in_seen_order};
+        use crate::grouping::{group_click_action, GroupClickAction, GroupClickMode};
+        let [a, b, c, other] = [1usize, 2, 3, 4].map(|w| w as HWND);
+        super::build::SEEN.set(vec![1, 4, 2, 3]);
+        super::order_previews(&[c, a, b]);
+        let mut wins = vec![a, b, c];
+        in_seen_order(&mut wins);
+        assert_eq!(wins, [c, a, b]);
+        assert_eq!(group_click_action(GroupClickMode::Cycle, &wins, Some(b), Some(b)), Some(GroupClickAction::Focus(c)));
+        assert_eq!(group_click_action(GroupClickMode::Cycle, &wins, Some(c), Some(c)), Some(GroupClickAction::Focus(a)));
+        let mut subset = vec![b, other, c];
+        in_seen_order(&mut subset);
+        assert_eq!(subset, [c, other, b]);
+    }
+
+    #[test]
     fn focusing_a_window_does_not_reorder_previews() {
         let mut seen = Vec::new();
         super::note_seen(&mut seen, &[3, 2, 1]);

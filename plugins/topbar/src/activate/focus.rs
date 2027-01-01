@@ -259,10 +259,9 @@ pub(crate) unsafe fn click_group(wins: &[HWND], default_cycles: bool) -> groupin
     }
     let Some(mode) = mode else { return Default; };
     let last = last_active_in(wins, fg_opt);
-    // Pinned app buttons populate `wins` in EnumWindows Z-order, which shifts after every foreground change;
-    // sort a local copy by HWND so Cycle visits every window instead of alternating between the top two.
+    // Follow preview order.
     let mut ordered: Vec<HWND> = wins.to_vec();
-    ordered.sort_unstable_by_key(|&w| w as usize);
+    crate::buttons::in_seen_order(&mut ordered);
     match grouping::group_click_action(mode, &ordered, active_fg, last) {
         None => Default,
         Some(grouping::GroupClickAction::Minimize(w)) if !here::away(w) => {
