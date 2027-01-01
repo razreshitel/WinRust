@@ -101,6 +101,7 @@ impl DockAnim {
 
     /// Updates the desired visibility target. Returns `true` when an animation step should be scheduled.
     pub(super) fn set_target(&mut self, show: bool, fullscreen: bool, is_visible: bool, now: u64, motion: bool) -> bool {
+        let instant_reveal = self.fullscreen && !fullscreen && show;
         self.fullscreen = fullscreen;
         if self.slide.is_none() {
             if !is_visible && self.p >= 1.0 {
@@ -114,10 +115,10 @@ impl DockAnim {
             self.slide = None;
             return false;
         }
-        if self.slide.is_some_and(|s| s.target == target) {
+        if !instant_reveal && self.slide.is_some_and(|s| s.target == target) {
             return false;
         }
-        let (show_ms, hide_ms) = if motion { (DOCK_SHOW_MS, DOCK_HIDE_MS) } else { (0.0, 0.0) };
+        let (show_ms, hide_ms) = if motion && !instant_reveal { (DOCK_SHOW_MS, DOCK_HIDE_MS) } else { (0.0, 0.0) };
         self.slide = Some(Slide { t0: now, p0: self.p, target, show_ms, hide_ms });
         true
     }
@@ -226,14 +227,14 @@ pub(super) unsafe fn set_target(hwnd: HWND, monitor: [i32; 4], show: bool, fulls
     let is_visible = IsWindowVisible(hwnd) != 0;
     let motion = winrust_common::motion::enabled();
     let fallback = || dock::stands(hwnd);
-    let (start, canceled, notch) = ANIMS.with_borrow_mut(|m| {
+    let (start, canceled, notch, instant) = ANIMS.with_borrow_mut(|m| {
         let a = m.entry(hwnd as isize).or_insert_with(|| DockAnim::new(fallback(), monitor[3], is_visible));
         let (was_active, was_fullscreen) = (a.slide.is_some(), a.fullscreen);
         let start = a.set_target(show, fullscreen, is_visible, now, motion);
-        (start, was_active && a.slide.is_none(), was_fullscreen != fullscreen)
+        (start, was_active && a.slide.is_none(), was_fullscreen != fullscreen, was_fullscreen && !fullscreen && show)
     });
     if start {
-        if motion {
+        if motion && !instant {
             winrust_common::frames::next(hwnd, ANIM_TIMER);
         } else {
             step(hwnd);
@@ -406,6 +407,35 @@ mod tests {
         assert!(a.set_target(true, false, false, 5000, true));
         let resized = a.step(5020, false, true, true).unwrap();
         assert!(resized.show && resized.refresh && resized.redraw_now);
+    }
+
+    #[test]
+    fn fullscreen_return_snaps_without_affecting_other_docks() {
+        let mut fs = DockAnim::new(HOME, MON_BOTTOM, true);
+        let mut other = DockAnim::new(HOME, MON_BOTTOM, false);
+        assert!(fs.set_target(false, true, true, 1_000, true));
+        assert!(fs.step(1_150, true, true, true).unwrap().hide);
+        assert!(fs.set_target(true, false, false, 1_151, true));
+        let show = fs.step(1_151, false, true, true).unwrap();
+        assert_eq!(show.p, 1.0);
+        assert_eq!(show.tilt, 0.0);
+        assert_eq!(show.move_to, Some((HOME[0], HOME[1])));
+        assert!(show.show && show.raise && show.finished);
+        assert!(fs.slide.is_none());
+        assert!(other.set_target(true, false, false, 1_151, true));
+        assert_eq!(other.step(1_151, false, true, true).unwrap().p, 0.0);
+        assert!(other.slide.is_some());
+    }
+
+    #[test]
+    fn fullscreen_return_reverses_partial_hide_in_one_tick() {
+        let mut a = DockAnim::new(HOME, MON_BOTTOM, true);
+        assert!(a.set_target(false, true, true, 1_000, true));
+        assert_eq!(a.step(1_075, true, false, true).unwrap().p, 0.5);
+        assert!(a.set_target(true, false, true, 1_075, true));
+        let show = a.step(1_075, true, false, true).unwrap();
+        assert_eq!(show.p, 1.0);
+        assert!(show.finished && !show.hide);
     }
 
     #[test]

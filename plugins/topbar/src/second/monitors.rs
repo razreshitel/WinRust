@@ -231,11 +231,12 @@ pub(crate) unsafe fn keep_bar_awake(bar: HWND) {
 }
 
 /// Hidden under a fullscreen window of its monitor, and with auto-hide once the pointer and popups have been gone for the hide delay.
-pub(crate) unsafe fn update(main: HWND) {
+pub(crate) unsafe fn update(main: HWND) -> bool {
     let list = bars();
-    if list.is_empty() { return; }
+    if list.is_empty() { return false; }
     per_monitor(|| {
         let covered = fullscreen_monitors(main);
+        let mut any_fullscreen = false;
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         let edge = current_edge();
@@ -267,6 +268,7 @@ pub(crate) unsafe fn update(main: HWND) {
             };
             let revealed = crate::fullscreen::bar_revealed();
             let fs = covered.contains(&m) && !revealed;
+            any_fullscreen |= fs;
             let show = !fs && KEPT.with_borrow_mut(|k| k.entry(w as isize).or_default().should_show_secondary(!hides || keep.any() || revealed, shown, now, delay));
             if dock {
                 dock_anim::set_target(w, m, show, fs);
@@ -278,7 +280,8 @@ pub(crate) unsafe fn update(main: HWND) {
                 }
             }
         }
-    });
+        any_fullscreen
+    })
 }
 
 pub(crate) unsafe fn invalidate() {

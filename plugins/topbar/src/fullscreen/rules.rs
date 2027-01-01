@@ -51,7 +51,7 @@ pub(crate) fn cloaked_on_other_desktop(cloaked: u32) -> bool {
 /// WinEvent notifications that require a fullscreen re-check for the tracked fullscreen window (#3990):
 /// EVENT_OBJECT_CLOAKED (0x8017) fires as soon as Windows cloaks a fullscreen window on a virtual desktop switch.
 pub(crate) fn win_event_checks_fullscreen(ev: u32, w: isize, fs_wnd: isize) -> bool {
-    ev == 0x8017 && w != 0 && w == fs_wnd
+    matches!(ev, 0x0016 | 0x0017 | 0x8001 | 0x8003 | 0x8017 | 0x8018) && w != 0 && w == fs_wnd
 }
 
 /// Keep the 250 ms watch running while auto-hide, dock, desktop-hide, active fullscreen, or exit-settling needs it.
@@ -141,7 +141,9 @@ mod tests {
         assert!(win_event_checks_fullscreen(0x8017, 100, 100));
         assert!(!win_event_checks_fullscreen(0x8017, 200, 100));
         assert!(!win_event_checks_fullscreen(0x8017, 0, 0));
-        assert!(!win_event_checks_fullscreen(0x8018, 100, 100));
-        assert!(!win_event_checks_fullscreen(0x8003, 100, 100));
+        for ev in [0x0016, 0x0017, 0x8001, 0x8003, 0x8018] {
+            assert!(win_event_checks_fullscreen(ev, 100, 100));
+            assert!(!win_event_checks_fullscreen(ev, 200, 100));
+        }
     }
 }

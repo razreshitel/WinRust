@@ -241,6 +241,19 @@ pub(super) unsafe fn bar_anim(hwnd: HWND) {
     SetTimer(hwnd, 5, BAR_TIMER_MS, None);
 }
 
+fn instant_reveal_slide(now: u64) -> BarSlide {
+    BarSlide { t0: now, p0: 1.0, target: 1.0, show_ms: 0.0, hide_ms: 0.0, last_pos: None }
+}
+
+pub(super) unsafe fn bar_reveal_immediately(hwnd: HWND) {
+    if bar_target() != 1.0 {
+        bar_anim(hwnd);
+        return;
+    }
+    BAR_SLIDE.set(Some(instant_reveal_slide(now_ms())));
+    bar_step(hwnd);
+}
+
 pub(super) unsafe fn bar_step(hwnd: HWND) {
     let target = bar_target();
     let now = now_ms();
@@ -300,6 +313,17 @@ pub(super) unsafe fn bar_step(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_reveal_is_complete_in_the_current_tick() {
+        let exit = instant_reveal_slide(1_000);
+        assert_eq!(exit.progress(1_000), 1.0);
+        assert!(exit.overdue(1_000));
+        assert_eq!(exit.last_pos, None);
+        let ordinary = BarSlide { t0: 1_000, p0: 0.0, target: 1.0, show_ms: BAR_SHOW_MS, hide_ms: BAR_HIDE_MS, last_pos: None };
+        assert_eq!(ordinary.progress(1_000), 0.0);
+        assert!(!ordinary.overdue(1_000));
+    }
 
     #[test]
     fn bar_slide_tracks_wall_clock_without_frame_cap_or_reset() {

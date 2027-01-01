@@ -151,7 +151,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     let fg = GetForegroundWindow();
     update_remote_fg(fg);
     if sample_exclusive_on_fg(fg) { notify_ui::on_fullscreen(true); }
-    second::update(hwnd);
+    let secondary_fs = second::update(hwnd);
     let revealed = bar_revealed();
     let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
@@ -209,7 +209,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
             hide_taskbar_if_shown();
             taskbar::place_or_defer(hwnd);
         }
-        bar_anim(hwnd);
+        if fs { bar_anim(hwnd); } else { bar_reveal_immediately(hwnd); }
     } else if fs {
         match fullscreen_bar_fix(true, BAR_P.get(), bar_sliding(), IsWindowVisible(hwnd) != 0) {
             FullscreenBarFix::Slide => bar_anim(hwnd),
@@ -222,7 +222,7 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     }
     // Keep the 250 ms watch on while auto-hide/dock/desktop-hide or a fullscreen window is active,
     // so web fullscreen exit is caught promptly even without ABN_FULLSCREENAPP (#3148).
-    let poll = needs_fs_poll(i18n::style::autohide(), dock(), DESK_HIDE.load(Relaxed), fs, FS_OFF.get() != 0);
+    let poll = needs_fs_poll(i18n::style::autohide(), dock(), DESK_HIDE.load(Relaxed), fs || secondary_fs, FS_OFF.get() != 0);
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(hwnd, 3, 250, None);

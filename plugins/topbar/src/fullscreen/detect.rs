@@ -138,11 +138,25 @@ fn is_capture_overlay(ex: u32) -> bool {
         || (ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_NOACTIVATE != 0)
 }
 
+fn minimized_fullscreen_result(iconic: bool, tracked: bool) -> Option<bool> {
+    iconic.then_some(tracked)
+}
+
 /// Every monitor the foreground window covers whole (a spanning window covers several, #4317).
 pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
     let fg = GetForegroundWindow();
-    if fg.is_null() || fg == bar || IsWindowVisible(fg) == 0 || dwm_cloaked(fg) != 0 {
+    if fg.is_null() || fg == bar || tray::window_pid(fg) == std::process::id() || IsWindowVisible(fg) == 0 || dwm_cloaked(fg) != 0 {
         return Vec::new();
+    }
+    if let Some(hold) = minimized_fullscreen_result(IsIconic(fg) != 0, fg as isize == FS_WND.get()) {
+        // Not the parked monitor.
+        return if hold { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
+    let cls_s = String::from_utf16_lossy(&cls[..n]);
+    if is_desktop_class(&cls_s) || matches!(cls_s.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
+        return Vec::new(); // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = zeroed();
@@ -159,22 +173,19 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
     // a framed window falls through to the geometry check below, which already exempts the maximized ones.
     let style = GetWindowLongW(fg, GWL_STYLE) as u32;
     let zoomed = IsZoomed(fg) != 0;
+    let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+    if is_capture_overlay(exs) { return Vec::new(); }
     let mut quns = 0;
     if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && super::exclusive::quns_counts(quns, style, true) {
         let covered = window_covered_monitors(fg, &mons);
         if !covered.is_empty() { super::shrunk::note_fullscreen(fg); }
-        return with_own_monitor(covered, m); // QUNS_RUNNING_D3D_FULL_SCREEN
-    }
-    if IsIconic(fg) != 0 {
-        // Not `m`: a minimized window is parked far off screen, so the monitor nearest to it is whichever lies that way.
-        // And not a window that has left full screen since: minimizing an ordinary app hid the bar for a second.
-        return if fg as isize == FS_WND.get() { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
-    }
-    let mut cls = [0u16; 64];
-    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    let cls_s = String::from_utf16_lossy(&cls[..n]);
-    if is_desktop_class(&cls_s) || matches!(cls_s.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
-        return Vec::new(); // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
+        let tracked = !covered.is_empty() || cached_exclusive_ownership();
+        let covered = with_own_monitor(covered, m);
+        if tracked {
+            FS_WND.set(fg as isize);
+            FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
+        }
+        return covered;
     }
     // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
     // Not one that dropped its whole frame, though: that is a browser's video or a player gone full screen
@@ -190,20 +201,19 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
     let capture = file.starts_with("sniplite")
         || ["snippingtool.exe", "screenclippinghost.exe", "snipaste.exe", "pixpin.exe", "fscapture.exe", "greenshot.exe",
             "sharex.exe", "screentogif.exe", "flameshot.exe", "winshuncapture.exe", "picpick.exe"].contains(&file);
-    let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
     // QQ's screenshot overlay and its layers: topmost, no taskbar button, styles change while selecting (#2566)
     let qq_shot = file == "qq.exe"
         && exs & WS_EX_TOPMOST != 0 && exs & WS_EX_APPWINDOW == 0
         && (exs & (WS_EX_TOOLWINDOW | WS_EX_LAYERED) != 0
             || !GetWindow(fg, GW_OWNER).is_null() || exs & 0x0020_0000 != 0 || style & WS_CAPTION != WS_CAPTION);
-    if capture || is_capture_overlay(exs) || qq_shot {
+    if capture || qq_shot {
         return Vec::new();
     }
     if fs {
         FS_WND.set(fg as isize);
         FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
         super::shrunk::note_fullscreen(fg);
-    } else if fg as isize == FS_WND.get() && style & WS_CAPTION == WS_CAPTION {
+    } else if fg as isize == FS_WND.get() && !bare(style) {
         FS_MON.with_borrow_mut(|v| v.clear());
     }
     if fs { covered } else { Vec::new() }
@@ -236,6 +246,21 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
         FS_WND.set(0); FS_MON.with_borrow_mut(|v| v.clear()); FS_OFF.set(0);
         return false;
     }
+    if !w.is_null() && !fg.is_null() && fg != w && !cached_exclusive_ownership()
+        && FS_MON.with_borrow(|v| v.contains(&crate::barmon::rect()))
+        && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == crate::barmon::hmon() {
+        let (mut mine, mut theirs) = (0u32, 0u32);
+        GetWindowThreadProcessId(w, &mut mine);
+        GetWindowThreadProcessId(fg, &mut theirs);
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        let ex = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        if mine != 0 && theirs != 0 && mine != theirs && theirs != std::process::id()
+            && IsWindowVisible(fg) != 0 && IsIconic(fg) == 0 && !desktop_class(fg)
+            && GetWindow(fg, GW_OWNER).is_null() && ordinary_exit_front(style, ex) {
+            FS_OFF.set(0);
+            return false;
+        }
+    }
     // minimized or hidden, and another program's window has held the front for a moment: the user left it, no waiting (a
     // game that only switches modes keeps its window shown)
     let w_hidden = !w.is_null() && IsWindowVisible(w) == 0;
@@ -266,7 +291,16 @@ pub(super) unsafe fn fs_settled(now_fs: bool) -> bool {
         return true;
     }
     FS_OFF.set(0);
+    if !w.is_null() && fg == w && IsIconic(w) == 0 && !cached_exclusive_ownership() && !covers_own_monitor(w) {
+        FS_WND.set(0);
+        FS_MON.with_borrow_mut(|v| v.clear());
+    }
     false
+}
+
+fn ordinary_exit_front(style: u32, ex: u32) -> bool {
+    style & WS_POPUP == 0 && !bare(style)
+        && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) == 0
 }
 
 /// A window with no frame left at all, neither a title nor a sizing border. Maximized and as big as the monitor it is
@@ -382,6 +416,25 @@ fn with_own_monitor(mut covered: Vec<RECT>, own: RECT) -> Vec<RECT> {
 #[cfg(test)]
 mod cover_tests {
     use super::*;
+
+    #[test]
+    fn minimized_ordinary_window_never_inherits_global_fullscreen_state() {
+        assert_eq!(minimized_fullscreen_result(true, false), Some(false));
+        assert_eq!(minimized_fullscreen_result(true, true), Some(true));
+        assert_eq!(minimized_fullscreen_result(false, false), None);
+        assert_eq!(minimized_fullscreen_result(false, true), None);
+    }
+
+    #[test]
+    fn ordinary_framed_foreground_can_end_fullscreen_not_transient_popups() {
+        let ordinary = WS_VISIBLE | WS_CAPTION | WS_THICKFRAME;
+        assert!(ordinary_exit_front(ordinary, 0));
+        assert!(!ordinary_exit_front(ordinary | WS_POPUP, 0));
+        assert!(!ordinary_exit_front(WS_VISIBLE, 0));
+        for ex in [WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT] {
+            assert!(!ordinary_exit_front(ordinary, ex));
+        }
+    }
 
     #[test]
     fn topmost_overlay_only_counts_over_a_topmost_game() {
