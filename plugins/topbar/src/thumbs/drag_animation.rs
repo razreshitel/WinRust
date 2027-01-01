@@ -66,7 +66,7 @@ pub(super) unsafe fn reset(hwnd: HWND) {
 }
 
 pub(super) unsafe fn arm(hwnd: HWND, windows: usize) {
-    if windows > 1 && i18n::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "DragPreviews") == Some(1) {
+    if windows > 1 && i18n::user_prefs::drag_previews() {
         DOWN.set(left_down());
         SetTimer(hwnd, DRAG_TIMER, 16, None);
     }

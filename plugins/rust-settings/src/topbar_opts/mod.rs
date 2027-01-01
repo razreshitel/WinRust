@@ -10,6 +10,7 @@ pub(crate) mod preview;
 mod preview_buttons;
 pub(crate) mod enhancements;
 pub(crate) mod tiler;
+mod toolbar;
 pub(crate) mod sections;
 mod sections_more; mod start_icon;
 
@@ -89,6 +90,13 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (113, "topbar-no-repeat-group-menu.txt", true),
     (114, "topbar-attention-filter.txt", false),
     (115, "topbar-attention-toast.txt", false),
+    (116, "topbar-flat.txt", false),
+    (117, "topbar-second-no-widgets.txt", true),
+    (118, "topbar-alttab-pointer.txt", false),
+    (119, "topbar-island-all-screens.txt", false),
+    (120, "topbar-island-no-open.txt", true),
+    (121, "topbar-record-mic.txt", false),
+    (122, "topbar-start-win7.txt", false),
 ];
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
@@ -215,6 +223,9 @@ pub(super) fn flag_state(id: u8) -> Option<bool> {
         0 => read_opt("topbar-island.txt") != 0,
         1 => island_hud_on(),
         18 => winrust_common::startmenu::load().layout == winrust_common::startmenu::StartLayout::Grid,
+        122 => winrust_common::style::style().is_win7() || read_opt("topbar-start-win7.txt") != 0,
+        tiler::RING_FLAG => tiler::ring_state(),
+        124 => winrust_common::topbar_config::claude_hooks_installed(),
         47 => read_opt("topbar-prtsc-region.txt") == 1,
         49 => read_opt("topbar-shot-no-clipboard.txt") == 0,
         50 => read_opt("topbar-shot-no-file.txt") == 0,
@@ -238,6 +249,8 @@ pub(super) fn flag_state(id: u8) -> Option<bool> {
 pub(crate) fn toggle_flag(id: u8) {
     match id {
         tiler::FLAG => tiler::toggle(),
+        tiler::RING_FLAG => tiler::toggle_ring(),
+        124 => editors::toggle_claude_hooks(),
         // topbar-island-quiet.txt stays as it is: 0 follows this switch, so an island switched off is silent too (#3417)
         0 => write_opt("topbar-island.txt", (read_opt("topbar-island.txt") == 0) as u32, 0),
         1 => write_opt("topbar-island-quiet.txt", if island_hud_on() { 1 } else { 2 }, 0),
@@ -264,6 +277,7 @@ pub(crate) fn toggle_flag(id: u8) {
             }
             set_clock_format(f);
         }
+        122 if winrust_common::style::style().is_win7() => {},
         70..=77 => enhancements::toggle(id),
         60..=69 => editors::extra_toggle_flag(id),
         START_POWER_FLAG_BASE..=96 => {
@@ -290,11 +304,13 @@ pub(crate) fn choice_value<const ID: u8>() -> String {
 
 pub(crate) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
     if matches!(id, 80..=84) { return enhancements::choices(id); }
+    if toolbar::handles(id) { return toolbar::choices(id); }
     sections::choices(id)
 }
 
 pub(crate) fn choose(owner: HWND, id: u8, i: usize) {
     if matches!(id, 80..=84) { return enhancements::choose(id, i); }
+    if toolbar::handles(id) { return toolbar::choose(id, i); }
     sections::choose(owner, id, i);
 }
 
@@ -473,6 +489,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(editors::extra_choices(34).is_none());
         assert!(include_str!("editors.rs").contains("\"topbar-no-toasts.txt\""));
+    }
+
+    #[test]
+    fn formerly_native_only_controls_are_present_once() {
+        use std::collections::HashSet;
+        let mut flags = HashSet::new();
+        let mut choices = HashSet::new();
+        for view in [cards::TopbarView::Taskbar, cards::TopbarView::Island, cards::TopbarView::Position, cards::TopbarView::Buttons, cards::TopbarView::Windows, cards::TopbarView::Shots, cards::TopbarView::Clock, cards::TopbarView::More, cards::TopbarView::Enhancements] {
+            for row in sections::rows_for(view) {
+                let inner = match row { Row::Hint(r, _) => *r, other => other };
+                match inner {
+                    Row::Switch(_, _, Op::BarFlag(id)) if matches!(id, 70 | 71 | 116..=124) => assert!(flags.insert(id), "duplicate flag {id}"),
+                    Row::Cycle(_, _, Op::BarOpt(id)) if matches!(id, 37..=39 | 90..=103) => assert!(choices.insert(id), "duplicate choice {id}"),
+                    _ => {},
+                }
+            }
+        }
+        assert_eq!(flags, [70, 71, 116, 117, 118, 119, 120, 121, 122, 123, 124].into_iter().collect());
+        assert_eq!(choices, (37..=39).chain(90..=103).collect());
+        let d = std::env::temp_dir().join(format!("winrust-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for (id, file, _) in FLAGS.iter().filter(|(id, _, _)| (116..=122).contains(id)) {
+            assert_eq!(read_opt_in(&d, file), None, "flag {id}");
+            write_opt_in(&d, file, 1);
+            assert_eq!(read_opt_in(&d, file), Some(1));
+            write_opt_in(&d, file, 0);
+            assert_eq!(read_opt_in(&d, file), None);
+        }
+        std::fs::remove_dir(&d).unwrap();
+        assert!(include_str!("editors.rs").contains("\"topbar-system-icons.txt\""));
+        assert!(include_str!("editors.rs").contains("\"topbar-open-here.txt\""));
+        assert_eq!(sections::choices(37).0.len(), winrust_common::style::TOPBAR_SYSTEM_ICON_THEMES.len());
+        assert_eq!(sections::choices(38).0.len(), 3);
     }
 
     #[test]

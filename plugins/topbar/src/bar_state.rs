@@ -27,9 +27,11 @@ pub(crate) unsafe fn register_bar_msgs(hwnd: HWND) {
     TB_MSG.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
     OPEN_BAR_SETTINGS_MSG.set(RegisterWindowMessageW(wide("WinRustOpenBarSettings").as_ptr()));
     RELOAD_OPTS_MSG.set(RegisterWindowMessageW(wide("WinRustReloadBarOpts").as_ptr()));
+    SETTINGS_ACTION_MSG.set(RegisterWindowMessageW(wide(i18n::topbar_config::SETTINGS_ACTION_MESSAGE).as_ptr()));
     ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut());
     ChangeWindowMessageFilterEx(hwnd, OPEN_BAR_SETTINGS_MSG.get(), MSGFLT_ALLOW, null_mut());
     ChangeWindowMessageFilterEx(hwnd, RELOAD_OPTS_MSG.get(), MSGFLT_ALLOW, null_mut());
+    ChangeWindowMessageFilterEx(hwnd, SETTINGS_ACTION_MSG.get(), MSGFLT_ALLOW, null_mut());
 }
 pub(crate) const GEAR_X: (i32, i32) = (6, 36); // its left edge and width, before scaling (sc() is applied where used)
 pub(crate) const POW_R: i32 = -15; // Restart button next to the clock (#173)
@@ -285,6 +287,7 @@ thread_local! {
     pub(crate) static TB_MSG: Cell<u32> = const { Cell::new(0) }; // "TaskbarCreated"
     pub(crate) static OPEN_BAR_SETTINGS_MSG: Cell<u32> = const { Cell::new(0) }; // "WinRustOpenBarSettings"
     pub(crate) static RELOAD_OPTS_MSG: Cell<u32> = const { Cell::new(0) }; // "WinRustReloadBarOpts"
+    pub(crate) static SETTINGS_ACTION_MSG: Cell<u32> = const { Cell::new(0) };
     pub(crate) static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) }; // explorer's taskbar we registered with
     pub(crate) static OVERLAYS: RefCell<Vec<(HWND, HICON)>> = const { RefCell::new(Vec::new()) };
     pub(crate) static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)

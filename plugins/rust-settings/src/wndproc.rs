@@ -14,6 +14,12 @@ thread_local! {
 
 pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        static SETTINGS_CHANGED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let changed = *SETTINGS_CHANGED.get_or_init(|| RegisterWindowMessageW(wide(winrust_common::topbar_config::SETTINGS_CHANGED_MESSAGE).as_ptr()));
+        if changed != 0 && msg == changed {
+            if APP.with_borrow(|a| a.page == TOPBAR_PAGE && a.pick.is_none() && a.drag.is_none()) { refresh_page(hwnd); }
+            return 0;
+        }
         match msg {
             WM_ENDSESSION if wp != 0 => winrust_common::night_light::shutdown(),
             WM_DISPLAYCHANGE | WM_DEVICECHANGE | WM_SETTINGCHANGE => frame::forget_rate(),

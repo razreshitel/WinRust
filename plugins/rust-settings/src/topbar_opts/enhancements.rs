@@ -1,12 +1,11 @@
 //! Shared with the built-in bar settings and rust-explorer. Keep the existing DWORDs and defaults.
 use super::sections::{ch, ch_h, sw};
 use crate::*;
-use winrust_common::reg;
+use winrust_common::user_prefs;
 
-const KEY: &str = r"HKCU\Software\WinRust\Enhancements";
 const SWITCHES: [(&str, bool); 8] = [
     ("BlockF1", false),
-    ("DragPreviews", false),
+    ("DragPreviews", true),
     ("SkipExtensionWarning", false),
     ("MixedBySize", false),
     ("PasteText", false),
@@ -34,7 +33,7 @@ pub(crate) fn title() -> &'static str {
 }
 
 fn save(key: &str, value: u32) {
-    if !reg::set_dword(KEY, key, value) {
+    if !user_prefs::set(key, value) {
         let msg = t!("Не удалось сохранить параметр", "Could not save setting", es: "No se pudo guardar el ajuste", ar: "تعذّر حفظ الإعداد", zh: "无法保存设置", tw: "無法儲存設定", fr: "Impossible d’enregistrer le réglage", de: "Einstellung konnte nicht gespeichert werden", tr: "Ayar kaydedilemedi", pl: "Nie udało się zapisać ustawienia");
         unsafe { MessageBoxW(std::ptr::null_mut(), wide(msg).as_ptr(), wide(title()).as_ptr(), MB_ICONERROR); }
     }
@@ -42,11 +41,11 @@ fn save(key: &str, value: u32) {
 
 pub(super) fn flag(id: u8) -> Option<bool> {
     let &(key, default) = SWITCHES.get(id.checked_sub(70)? as usize)?;
-    Some(reg::get_dword(KEY, key).map_or(default, |v| v != 0))
+    Some(if key == user_prefs::DRAG_PREVIEWS { user_prefs::drag_previews() } else { user_prefs::get(key, u32::from(default)) != 0 })
 }
 
 pub(super) fn toggle(id: u8) {
-    if let Some(on) = flag(id) { save(SWITCHES[(id - 70) as usize].0, u32::from(!on)); }
+    if let Some(on) = flag(id) { save(SWITCHES[(id - 70) as usize].0, u32::from(!on)); super::reload_topbar(0); }
 }
 
 fn selected(c: &Choice, value: Option<u32>) -> usize {
@@ -66,7 +65,7 @@ fn names(id: u8, c: &Choice) -> Vec<String> {
 
 pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
     let c = &CHOICES[(id - 80) as usize];
-    (names(id, c), Some(selected(c, reg::get_dword(KEY, c.key))))
+    (names(id, c), Some(selected(c, user_prefs::read(c.key).ok().flatten())))
 }
 
 pub(super) fn choose(id: u8, i: usize) {
@@ -80,15 +79,12 @@ fn keys() -> impl Iterator<Item = &'static str> {
 
 pub(super) fn reset() -> bool {
     let mut ok = true;
-    for key in keys() { ok &= reg::delete_value(KEY, key); }
+    for key in keys() { ok &= user_prefs::delete(key); }
     ok
 }
 
 pub(crate) fn rows() -> Vec<Row> {
     vec![
-        Row::Header(t!("Клавиатура и окна", "Keyboard and windows", es: "Teclado y ventanas", ar: "لوحة المفاتيح والنوافذ", zh: "键盘与窗口", tw: "鍵盤與視窗", fr: "Clavier et fenêtres", de: "Tastatur und Fenster", tr: "Klavye ve pencereler", pl: "Klawiatura i okna").into()),
-        sw::<70>(t!("Блокировать одиночную F1", "Block F1 pressed alone", es: "Bloquear F1 pulsada sola", ar: "حظر الضغط على F1 وحده", zh: "屏蔽单独按下的 F1", tw: "封鎖單獨按下的 F1", fr: "Bloquer F1 seule", de: "F1 allein blockieren", tr: "Tek başına F1'i engelle", pl: "Blokuj samo naciśnięcie F1")),
-        sw::<71>(t!("Перетаскивать миниатюры окон в группе", "Drag to reorder window previews", es: "Arrastrar para reordenar las vistas previas de ventanas", ar: "اسحب لإعادة ترتيب معاينات النوافذ", zh: "拖动以重新排列窗口预览", tw: "拖曳以重新排列視窗預覽", fr: "Réorganiser les aperçus de fenêtres en les faisant glisser", de: "Fenstervorschauen durch Ziehen anordnen", tr: "Pencere önizlemelerini sürükleyerek sırala", pl: "Zmieniaj kolejność podglądów okien przeciąganiem")),
         Row::Header(t!("Переименование", "Rename", es: "Cambiar nombre", ar: "إعادة تسمية", zh: "重命名", tw: "重新命名", fr: "Renommer", de: "Umbenennen", tr: "Yeniden adlandır", pl: "Zmiana nazwy").into()),
         sw::<72>(t!("Менять расширение без предупреждения", "Skip the file extension warning", es: "Omitir el aviso al cambiar la extensión", ar: "تخطّي تحذير ملحق الملف", zh: "跳过更改扩展名的警告", tw: "略過變更副檔名的警告", fr: "Ne pas avertir au changement d’extension", de: "Warnung zur Dateierweiterung überspringen", tr: "Dosya uzantısı uyarısını atla", pl: "Pomijaj ostrzeżenie o rozszerzeniu pliku")),
         Row::Header(t!("Размеры папок", "Folder sizes", es: "Tamaño de las carpetas", ar: "أحجام المجلدات", zh: "文件夹大小", tw: "資料夾大小", fr: "Taille des dossiers", de: "Ordnergrößen", tr: "Klasör boyutları", pl: "Rozmiary folderów").into()),
@@ -137,7 +133,7 @@ mod tests {
             }
         }
         ids.sort_unstable();
-        assert_eq!(ids, (70..=77).chain(80..=84).collect::<Vec<_>>());
-        assert_eq!(keys().collect::<std::collections::HashSet<_>>().len(), ids.len());
+        assert_eq!(ids, (72..=77).chain(80..=84).collect::<Vec<_>>());
+        assert_eq!(keys().collect::<std::collections::HashSet<_>>().len(), ids.len() + 2);
     }
 }

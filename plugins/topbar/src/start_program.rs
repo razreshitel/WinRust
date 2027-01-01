@@ -10,21 +10,7 @@ fn file() -> PathBuf {
     appdata_file(OPTS[Opt::StartProgram as usize].1)
 }
 
-/// The program and its arguments of a command line; a program without quotes is the whole line.
-fn parse(line: &str) -> Option<(String, String)> {
-    let line = line.trim_start_matches('\u{FEFF}').lines().next()?.trim();
-    let (exe, args) = match line.strip_prefix('"') {
-        Some(rest) => rest.split_once('"')?,
-        None => (line, ""),
-    };
-    (!exe.trim().is_empty()).then(|| (exe.trim().to_string(), args.trim().to_string()))
-}
-
-/// The command line for the picked `exe`. Open-Shell's StartMenu.exe only shows its menu when it is told to.
-fn line_for(exe: &str) -> String {
-    let open_shell = exe.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("StartMenu.exe"));
-    format!("\"{exe}\"{}", if open_shell { " -toggle" } else { "" })
-}
+use i18n::topbar_config::{parse_start_program as parse, start_program_line as line_for};
 
 pub(crate) fn chosen() -> Option<(String, String)> {
     CHOSEN.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(file()).ok().and_then(|s| parse(&s))).clone()
@@ -37,6 +23,10 @@ pub(crate) fn choose(exe: &str) {
 }
 
 /// The file is gone (`set_opt`): Start is ours again.
+pub(crate) fn reload() {
+    *CHOSEN.lock().unwrap() = None;
+}
+
 pub(crate) fn forget() {
     *CHOSEN.lock().unwrap() = Some(None);
 }

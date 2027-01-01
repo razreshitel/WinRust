@@ -181,10 +181,13 @@ mod tests {
     }
 
     #[test]
-    fn enhancements_are_searchable_without_opening_the_card() {
+    fn window_and_enhancement_options_are_searchable() {
         let v = pages();
         let hits = hits_with(&v, "f1", |_| true);
-        assert!(hits.iter().any(|h| h.page == TOPBAR_PAGE && h.section == topbar_opts::enhancements::title()));
+        let hit = hits.iter().find(|h| h.page == TOPBAR_PAGE).expect("F1 is searchable");
+        topbar_opts::open_view(&hit.section);
+        assert_eq!(topbar_opts::cards::current_view(), topbar_opts::cards::TopbarView::Windows);
+        topbar_opts::close_view();
         assert!(hits_with(&v, "f1", |i| i != TOPBAR_PAGE).is_empty());
         let sources = hits_with(&v, "Everything", |i| i == TOPBAR_PAGE);
         assert_eq!(sources.len(), 2);

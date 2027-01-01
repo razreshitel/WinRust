@@ -112,10 +112,9 @@ pub(crate) fn load() {
 
 /// WinRust Settings writes the choice into the file and asks the bar to read its options again.
 pub(crate) unsafe fn reload() {
-    let want = std::fs::read_to_string(file()).is_ok_and(|t| store::parse(&t).on);
-    if want != on() {
-        command(Command::Toggle as usize);
-    }
+    let want = std::fs::read_to_string(file()).ok().map_or_else(store::Saved::default, |t| store::parse(&t));
+    if want.on != on() { command(Command::Toggle as usize); }
+    if want.ring != ringed() { set_ring(want.ring); }
 }
 
 /// Is the ring around the tile in front wanted?

@@ -45,7 +45,7 @@ pub(crate) use hook::kb_hook;
 // Windhawk f1-blocker 0.0.3 (d0gkiller87). Foreground exe checked off the keyboard thread.
 static HELP_ENABLED: AtomicBool = AtomicBool::new(false);
 fn sync_help() {
-    HELP_ENABLED.store(i18n::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "BlockF1").unwrap_or(0) != 0, Relaxed);
+    HELP_ENABLED.store(i18n::user_prefs::get("BlockF1", 0) != 0, Relaxed);
 }
 static BLOCK_F1: AtomicBool = AtomicBool::new(false);
 fn suppress_help(plain_down: bool, modified: bool, enabled: bool, target: bool) -> bool {

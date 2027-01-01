@@ -19,6 +19,26 @@ fn read() -> String {
 
 /// The number of the switch in `toggle_flag`, behind those of Start's power buttons.
 pub(super) const FLAG: u8 = 97;
+pub(super) const RING_FLAG: u8 = 123;
+
+fn ring_on(text: &str) -> bool { text.lines().next().unwrap_or("").split_whitespace().nth(4) != Some("0") }
+
+fn ring_flipped(text: &str) -> String {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let mut fields: Vec<&str> = first.split_whitespace().collect();
+    let defaults = ["0", "dwindle", "8", "50", "1"];
+    while fields.len() < defaults.len() { fields.push(defaults[fields.len()]); }
+    fields[4] = if ring_on(text) { "0" } else { "1" };
+    format!("{}\n{rest}", fields.join(" "))
+}
+
+pub(super) fn ring_state() -> bool { ring_on(&read()) }
+
+pub(super) fn toggle_ring() {
+    if let Some(d) = appdata_dir() { let _ = winrust_common::user_fs::write(d.join(FILE), ring_flipped(&read())); }
+    reload_topbar(0);
+}
+
 
 fn state() -> Option<bool> {
     Some(is_on(&read()))
@@ -44,6 +64,13 @@ mod tests {
     fn no_other_switch_has_its_number() {
         assert!(!(super::super::START_POWER_FLAG_BASE..=96).contains(&FLAG));
         assert!(super::super::FLAGS.iter().all(|f| f.0 != FLAG as usize) && super::super::flag_state(FLAG).is_none());
+    }
+
+    #[test]
+    fn ring_toggle_preserves_other_configuration() {
+        let t = "1 dwindle 8 65 0\n12 3 1 0 0 9 9\n";
+        assert_eq!(ring_flipped(t), "1 dwindle 8 65 1\n12 3 1 0 0 9 9\n");
+        assert_eq!(ring_flipped(""), "0 dwindle 8 50 0\n");
     }
 
     #[test]

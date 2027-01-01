@@ -9,7 +9,7 @@ const SIDE: usize = 48;
 const AREA: usize = SIDE * SIDE;
 const COUNT: usize = 34;
 const MASKS: &[u8; AREA * COUNT * 5] = include_bytes!("system-icons.alpha");
-pub(crate) const NAMES: [&str; 6] = ["Classic", "Lucide", "Fluent", "Rounded", "ItsHover", "Compact"];
+pub(crate) const NAMES: [&str; 6] = i18n::style::TOPBAR_SYSTEM_ICON_THEMES;
 
 fn mask(theme: u32, glyph: usize) -> Option<&'static [u8]> {
     if !(1..NAMES.len() as u32).contains(&theme) || glyph >= COUNT { return None; }

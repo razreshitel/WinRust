@@ -104,7 +104,7 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                 return;
             }
             if let Some(m) = topbar_opts::editors::run_action(hwnd, id) { say(m); }
-            if matches!(id, 0 | 5 | 6 | 10..=25 | 30..=45) { refresh_page(hwnd); }
+            if matches!(id, 0 | 5 | 6 | 10..=25 | 30..=45 | 52) { refresh_page(hwnd); }
         }
         Cmd::UiFont => {
             let cur = winrust_common::style::ui_face();

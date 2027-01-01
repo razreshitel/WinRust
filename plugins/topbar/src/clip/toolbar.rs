@@ -30,32 +30,12 @@ fn tools(act: SelAction) -> bool {
 }
 
 fn parse(text: &str) -> Order {
-    let mut order = Order::new();
-    for token in text.split_whitespace() {
-        let key = match token.trim_start_matches('-') {
-            // Preserve saved visibility/order from before OCR was renamed from "text".
-            "text" => "ocr",
-            other => other,
-        };
-        let Some(&(_, act)) = BUTTONS.iter().find(|p| p.0 == key) else { continue };
-        if !order.iter().any(|p| p.0 == act) {
-            order.push((act, !token.starts_with('-')));
-        }
-    }
-    for &(_, act) in BUTTONS {
-        if !order.iter().any(|p| p.0 == act) {
-            order.push((act, true));
-        }
-    }
-    order.sort_by_key(|p| !tools(p.0));
-    order
+    winrust_common::topbar_toolbar::parse(text).into_iter().filter_map(|item| BUTTONS.iter().find(|p| p.0 == item.key).map(|p| (p.1, item.visible))).collect()
 }
 
 fn encode(order: &[(SelAction, bool)]) -> String {
-    order.iter().map(|&(act, visible)| {
-        let key = BUTTONS.iter().find(|p| p.1 == act).unwrap().0;
-        if visible { key.to_string() } else { format!("-{key}") }
-    }).collect::<Vec<_>>().join(" ")
+    let items = order.iter().filter_map(|&(act, visible)| BUTTONS.iter().find(|p| p.1 == act).map(|p| winrust_common::topbar_toolbar::Item { key: p.0, visible, tool: tools(act) })).collect::<Vec<_>>();
+    winrust_common::topbar_toolbar::encode(&items)
 }
 
 static ORDER: LazyLock<Mutex<Order>> = LazyLock::new(|| {
@@ -84,6 +64,10 @@ pub(crate) fn change(index: usize, op: usize) {
     if winrust_common::user_fs::write(path(), encode(&order)).is_ok() {
         *ORDER.lock().unwrap() = order;
     }
+}
+
+pub(crate) fn reload() {
+    *ORDER.lock().unwrap() = parse(&std::fs::read_to_string(path()).unwrap_or_default());
 }
 
 pub(crate) fn reset() {

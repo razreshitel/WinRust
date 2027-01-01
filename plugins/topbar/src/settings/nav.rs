@@ -177,6 +177,9 @@ pub(super) unsafe fn activate(h: HWND, i: usize, opt: Option<usize>) {
         ARMED.set(true);
     } else if opt.is_some() || !matches!(r.kind, Kind::Choice(..) | Kind::MenuList | Kind::PosPicker) {
         (r.act)(opt.unwrap_or(0));
+        let settings = FindWindowW(wide("WinRustSettings").as_ptr(), null());
+        let msg = RegisterWindowMessageW(wide(i18n::topbar_config::SETTINGS_CHANGED_MESSAGE).as_ptr());
+        if !settings.is_null() && msg != 0 { PostMessageW(settings, msg, 0, 0); }
     }
     if IsWindow(h) == 0 {
         return; // the action closed the window

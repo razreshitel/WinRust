@@ -165,6 +165,49 @@ pub(super) fn extra_choose(id: u8, i: usize) -> bool {
     true
 }
 
+const START_PROGRAM_FILE: &str = "topbar-start-program.txt";
+
+pub(super) fn start_program() -> Option<(String, String)> {
+    appdata_dir().and_then(|d| std::fs::read_to_string(d.join(START_PROGRAM_FILE)).ok()).and_then(|s| winrust_common::topbar_config::parse_start_program(&s))
+}
+
+pub(super) fn choose_start_program(hwnd: HWND, index: usize) {
+    let Some(path) = appdata_dir().map(|d| d.join(START_PROGRAM_FILE)) else { return; };
+    if index == 0 { let _ = winrust_common::user_fs::remove_file(path); }
+    else if let Some(exe) = sys::pick_file(hwnd, "Programs\0*.exe") {
+        let file = std::path::Path::new(&exe);
+        if file.is_absolute() && file.is_file() && file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            let _ = winrust_common::user_fs::write(path, winrust_common::topbar_config::start_program_line(&exe));
+        }
+    }
+    reload_topbar(0);
+}
+
+fn settings_action(hwnd: HWND, action: usize) -> Option<String> {
+    use winrust_common::topbar_config::*;
+    if !allowed_settings_action(action) { return None; }
+    let bar = look::topbar_hwnd();
+    if bar.is_null() { return Some(t!("Панель не запущена", "Topbar is not running").into()); }
+    unsafe {
+        if action == ACTION_TILE { ShowWindow(hwnd, SW_MINIMIZE); }
+        let msg = RegisterWindowMessageW(wide(SETTINGS_ACTION_MESSAGE).as_ptr());
+        if msg == 0 || PostMessageW(bar, msg, action, 0) == 0 { return Some(t!("Не удалось выполнить действие", "Could not perform action").into()); }
+    }
+    None
+}
+
+pub(super) fn toggle_claude_hooks() {
+    let Some(exe) = std::env::var_os("ProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"topbar\topbar.exe")).filter(|p| p.is_file()) else { return; };
+    let on = !winrust_common::topbar_config::claude_hooks_installed();
+    if winrust_common::launch::executable_args(&exe, &["--claude-hooks", if on { "on" } else { "off" }]) {
+        for _ in 0..40 {
+            if winrust_common::topbar_config::claude_hooks_installed() == on { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    reload_topbar(0);
+}
+
 pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
     match id {
         0 => {
@@ -173,6 +216,11 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
         }
         2 => { open_notepad("topbar-shot.txt", SHOT_TEMPLATE); None }
         3 => { open_notepad("topbar-hide-tray-icons.txt", HIDE_TRAY_TEMPLATE); None }
+        48 => settings_action(hwnd, winrust_common::topbar_config::ACTION_TILE),
+        49 => settings_action(hwnd, winrust_common::topbar_config::ACTION_PIN_CLIPBOARD),
+        50 => settings_action(hwnd, winrust_common::topbar_config::ACTION_PIN_TOGGLE),
+        51 => settings_action(hwnd, winrust_common::topbar_config::ACTION_PIN_RESTORE_INPUT),
+        52 => { super::toolbar::reset(); None },
         7 => { open_notepad("topbar-attention-apps.txt", "# One exe name or full path per line. Empty allows all apps.\r\n# Discord.exe\r\n# Telegram.exe\r\n"); None }
         30..=45 => { super::barmenu_ui::restore((id - 30) as usize); None }
         4 => {
@@ -210,6 +258,7 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
                     "topbar-second-no-widgets.txt", "topbar-island-all-screens.txt", "topbar-alttab-pointer.txt",
                     "topbar-record-mic.txt", "topbar-start-program.txt", "topbar-flat.txt", "topbar-hide-start-power.txt", "topbar-start-icon.txt",
                     "topbar-island-no-open.txt", BAR_MONITOR_FILE, "topbar-no-toasts.txt", "topbar-notify-side.txt",
+                    "topbar-system-icons.txt", "topbar-open-here.txt", "topbar-snip-buttons.txt",
                 ] {
                     let _ = std::fs::remove_file(d.join(f));
                 }

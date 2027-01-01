@@ -85,6 +85,19 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
     }
     if msg != 0 && msg == OPEN_BAR_SETTINGS_MSG.get() { settings::bar_settings(); return 0; }
     if msg != 0 && msg == RELOAD_OPTS_MSG.get() { reload_bar_opts(hwnd, wp); return 0; }
+    if msg != 0 && msg == SETTINGS_ACTION_MSG.get() {
+        use i18n::topbar_config::*;
+        if lp == 0 && allowed_settings_action(wp) {
+            match wp {
+                ACTION_TILE => tile_windows(),
+                ACTION_PIN_CLIPBOARD => clip::pin::global(6),
+                ACTION_PIN_TOGGLE => clip::pin::global(7),
+                ACTION_PIN_RESTORE_INPUT => clip::pin::global(9),
+                _ => {},
+            }
+        }
+        return 0;
+    }
     match msg {
         WM_INPUT => {
             touchpad::input(lp);
@@ -273,6 +286,17 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
     0
 }
 
+fn button_layout_changed(diff: impl Fn(Opt) -> bool) -> bool {
+    [Opt::NeverCombine, Opt::SideTitles, Opt::AppIconPx, Opt::JoinCopies, Opt::OwnMonitor].into_iter().any(diff)
+}
+
+#[test]
+fn own_monitor_change_rebuilds_button_groups() {
+    assert!(button_layout_changed(|o| matches!(o, Opt::OwnMonitor)));
+    assert!(button_layout_changed(|o| matches!(o, Opt::NeverCombine)));
+    assert!(!button_layout_changed(|o| matches!(o, Opt::PreviewDelay)));
+}
+
 unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     let rd = |f: &str| std::fs::read_to_string(options::appdata_file(f)).ok().and_then(|s| s.trim().parse::<u32>().ok());
     let raw = OPTS.map(|(_, f)| rd(f));
@@ -284,13 +308,13 @@ unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     let diff = |o: Opt| old[o as usize] != next[o as usize];
     let clock_changed = settings::clock_format::reload();
     if clock_changed { clear_clock_prefs(); }
-    let start_icon_changed = paint::start_icon::reload(); snap::reload_stick(); tiler::reload();
+    let start_icon_changed = paint::start_icon::reload(); snap::reload_stick(); tiler::reload(); start_program::reload(); clip::toolbar::reload();
     if diff(Opt::AttentionToast) { attention::toasts::reset(); }
     if diff(Opt::AttentionAllowlist) { attention::filter::reload(); }
     if diff(Opt::Attention) || diff(Opt::AttentionAllowlist) { PostMessageW(hwnd, ATTENTION_CHANGED, 0, 0); }
     if diff(Opt::DimIdle) || diff(Opt::DimStrength) || diff(Opt::DimDelay) { PostMessageW(hwnd, DIM_CHANGED, 0, 0); }
     if diff(Opt::NoStartPins) { fly::pinned_page_option_changed(); }
-    if diff(Opt::NoStartSearch) || diff(Opt::NoStartPins) || diff(Opt::HideStartPower) { fly::preview_start_settings(); }
+    if diff(Opt::NoStartSearch) || diff(Opt::NoStartPins) || diff(Opt::HideStartPower) || diff(Opt::StartWin7) { fly::preview_start_settings(); }
     if diff(Opt::StartAll) { crate::shared::spawn(fly::load_apps); }
     if diff(Opt::StartRecent) && next[Opt::StartRecent as usize] == 0 { fly::clear_windows_recent(); }
     if diff(Opt::NoEmoji) && next[Opt::NoEmoji as usize] != 0 { emoji::close(); }
@@ -300,8 +324,9 @@ unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     let moved = barmon::apply(); // another monitor for the main bar
     if moved { apply_main_scale(main_bar_scale()); refresh_windows(); }
     if hint == 1 { island::preview_size(next[Opt::IslandAlertSize as usize]); } else { island::update(); }
-    if diff(Opt::NeverCombine) || diff(Opt::SideTitles) || diff(Opt::AppIconPx) || diff(Opt::JoinCopies) { refresh_buttons(); }
+    if button_layout_changed(diff) { refresh_buttons(); }
     if diff(Opt::NotifySide) || diff(Opt::NoToasts) || diff(Opt::FloatDock) { notify_ui::on_theme_changed(); }
     sync_glass_diffs(&old, &next); second::invalidate();
     if second::follow_settings() | clock_changed | start_icon_changed | moved || old != next { relook(true); }
+    settings::invalidate();
 }

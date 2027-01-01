@@ -94,6 +94,8 @@ pub enum Style {
     Caelestia,  // a side bar on the left inside a rounded screen frame, coloured from the wallpaper
 }
 
+pub const TOPBAR_SYSTEM_ICON_THEMES: [&str; 6] = ["Classic", "Lucide", "Fluent", "Rounded", "ItsHover", "Compact"];
+
 pub const ALL: [Style; 15] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win7Dark, Style::Win11Light, Style::Win11Dark, Style::Mac, Style::Sakura, Style::Lagoon, Style::Caelestia];
 
 impl Style {

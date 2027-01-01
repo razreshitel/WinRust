@@ -2,19 +2,12 @@
 //! `topbar --claude-hooks on|off`, which runs with the user's own rights, never the elevated bar's: a link planted at
 //! that path must not make an administrator write somewhere else.
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const EVENTS: [&str; 7] = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"];
 
-pub(crate) fn path() -> Option<PathBuf> {
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".claude")))?;
-    Some(dir.join("settings.json"))
-}
-
-fn ours(hook: &Value) -> bool {
-    let command = hook.get("command").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    command.ends_with("/topbar.exe") && hook.get("args") == Some(&json!(["--hook"]))
-}
+pub(crate) use winrust_common::topbar_config::{claude_settings_path as path, claude_hooks_installed as installed};
+use winrust_common::topbar_config::own_claude_hook as ours;
 
 /// The settings with our hooks taken out and, with `exe`, put in again. Anything of an unexpected shape is refused.
 pub(crate) fn merge(settings: &str, exe: Option<&str>) -> Result<String, String> {
@@ -55,13 +48,6 @@ pub(crate) fn merge(settings: &str, exe: Option<&str>) -> Result<String, String>
         top.shift_remove("hooks");
     }
     serde_json::to_string_pretty(&root).map(|s| s + "\n").map_err(|e| e.to_string())
-}
-
-pub(crate) fn installed() -> bool {
-    let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
-    let groups = v.pointer("/hooks/PermissionRequest").and_then(Value::as_array);
-    groups.is_some_and(|g| g.iter().filter_map(|g| g.get("hooks")?.as_array()).flatten().any(ours))
 }
 
 /// Backs the file up beside itself, then replaces it in one step.
