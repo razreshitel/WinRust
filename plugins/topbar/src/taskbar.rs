@@ -91,6 +91,10 @@ pub(super) unsafe fn begin_startup_rehide() {
     STARTUP_PEEK_UNTIL.set(now_ms().saturating_add(STARTUP_PEEK_GRACE_MS));
 }
 
+pub(super) fn startup_rehide_active(now: u64) -> bool {
+    now < STARTUP_PEEK_UNTIL.get()
+}
+
 unsafe fn startup_peek(t: HWND, now: u64) -> bool {
     let until = STARTUP_PEEK_UNTIL.get();
     if now >= until || IsWindowVisible(t) == 0 { return false; }

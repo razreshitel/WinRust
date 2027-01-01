@@ -12,9 +12,84 @@ thread_local! {
     pub(super) static DRIFT_GATE: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // work-area drift correction budget (#312)
 }
 
+#[derive(Clone, Copy, Default)]
+struct WorkNotice {
+    depth: u32,
+    pending: bool,
+}
+
+impl WorkNotice {
+    fn enter(&mut self, startup: bool) -> bool {
+        if startup || self.depth > 0 {
+            self.depth += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn changed(&mut self) -> bool {
+        if self.depth == 0 { true } else { self.pending = true; false }
+    }
+
+    fn leave(&mut self) -> bool {
+        self.depth -= 1;
+        self.depth == 0 && std::mem::take(&mut self.pending)
+    }
+}
+
+thread_local! { static WORK_NOTICE: Cell<WorkNotice> = const { Cell::new(WorkNotice { depth: 0, pending: false }) }; }
+
+fn work_notice(f: impl FnOnce(&mut WorkNotice) -> bool) -> bool {
+    let mut state = WORK_NOTICE.get();
+    let result = f(&mut state);
+    WORK_NOTICE.set(state);
+    result
+}
+
+fn broadcast_work_notice() {
+    unsafe { PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0); }
+}
+
+struct StartupWorkBatch(bool);
+
+impl StartupWorkBatch {
+    fn new() -> Self {
+        Self(work_notice(|state| state.enter(taskbar::startup_rehide_active(unsafe { now_ms() }))))
+    }
+}
+
+impl Drop for StartupWorkBatch {
+    fn drop(&mut self) {
+        if self.0 && work_notice(WorkNotice::leave) { broadcast_work_notice(); }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn startup_work_notice_batches_only_changed_monitor_reservations() {
+    let mut s = WorkNotice::default();
+    assert!(!s.enter(false));
+    assert!(s.changed());
+    assert!(s.enter(true));
+    assert!(!s.leave());
+    assert!(s.enter(true));
+    assert!(!s.changed());
+    assert!(s.enter(false));
+    assert!(!s.changed());
+    assert!(!s.leave());
+    assert!(!s.changed());
+    assert!(s.leave());
+    assert!(s.changed());
+    assert!(!s.enter(false));
+    assert_eq!(s.depth, 0);
+    assert!(!s.pending);
+}
+
 /// Reserves a strip on the bar's screen edge so maximized windows stay clear of it.
 pub(super) unsafe fn place(hwnd: HWND) {
     if hwnd.is_null() { return; } // startup's status refresh asks with BAR not stored yet: a null bar is no AppBar and must not shift the work area
+    let _batch = StartupWorkBatch::new();
     apply_opacity(hwnd);
     if !explorer_appbar::enabled() && explorer_appbar::has_any() {
         explorer_appbar::remove_all();
@@ -157,7 +232,7 @@ pub(super) unsafe fn set_work_area(mut want: RECT) {
     if changed {
         // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and post the notice instead
         SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut want as *mut _ as *mut _, 0);
-        PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
+        if work_notice(WorkNotice::changed) { broadcast_work_notice(); }
     }
     // the desktop icon list too: with the bar on the top edge Explorer only keeps new icons (a file saved to the
     // Desktop) inside the work area when it knows it, otherwise they land behind the bar
@@ -177,6 +252,7 @@ fn cached_work((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<RECT>
 /// otherwise only re-asserts SPI_SETWORKAREA without re-sending ABM_SETPOS to Explorer (which can make Explorer
 /// carve out its hidden taskbar edge again).
 pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
+    let _batch = StartupWorkBatch::new();
     if BAR_SCREEN.get() != barmon::rect() {
         place(hwnd);
         return;
