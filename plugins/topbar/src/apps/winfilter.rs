@@ -50,6 +50,7 @@ pub(crate) fn is_helper_window(class: &str, title: &str) -> bool {
             | "OleMainThreadWndClass"
             | "Intermediate D3D Window"
             | "DummyDWMListenerWindow"
+            | "Postures Broadcast Listener Class"
             | "Dwm"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
@@ -212,6 +213,19 @@ mod tests {
         assert!(is_helper_window("Intermediate D3D Window", ""));
         assert!(is_helper_window("Shell_TrayWnd", ""));
         assert!(is_helper_window("Shell_SecondaryTrayWnd", ""));
+    }
+
+    #[test]
+    fn explorer_postures_listener_is_never_restored() {
+        // Explorer listener.
+        let listener = hidden("Postures Broadcast Listener Class", "", 0x0800_0100, 0x04c0_0000, 1536, 844);
+        assert!(hidden_app_score(&listener).is_none());
+        assert!(!visible_listable(&listener));
+        assert!(is_helper_window(listener.class, listener.title));
+
+        let folder = hidden("CabinetWClass", "Этот компьютер", 0, APP_FRAME, 1405, 806);
+        assert!(hidden_app_score(&folder).is_some());
+        assert!(visible_listable(&folder));
     }
 
     #[test]
