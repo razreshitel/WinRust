@@ -1,0 +1,74 @@
+name: validate monitor, tray, fullscreen and Explorer followups
+on:
+  push:
+    branches: [alex/ci-explorer-a19652a8]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'razreshitel/WinRust' && github.ref == 'refs/heads/alex/ci-explorer-a19652a8'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: explorer
+            source: a19652a84152ca71afb49137ef00639c147878a8
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '${{ matrix.source }}') { throw 'Unexpected revision' }
+          git diff --check e087ca4f..HEAD
+          python -X utf8 scripts/check-adr-lines.py --base e087ca4f
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Check packages and build release binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $group = '${{ matrix.group }}'
+          $out = Join-Path $PWD 'validated-bin'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          if ($group -eq 'diagnostic') {
+            cargo clippy --locked -p topbar --features fullscreen-diagnostics --all-targets -- -D warnings
+            if ($LASTEXITCODE) { throw 'Diagnostic Clippy failed' }
+            cargo test --locked -p topbar --features fullscreen-diagnostics
+            if ($LASTEXITCODE) { throw 'Diagnostic tests failed' }
+            cargo build --locked --release -p topbar --features fullscreen-diagnostics
+            if ($LASTEXITCODE) { throw 'Diagnostic release failed' }
+            Copy-Item 'target/release/topbar.exe' $out
+          } else {
+            $packages = switch ($group) {
+              shell { @('winrust-common','topbar','rust-settings') }
+              explorer { @('rust-explorer') }
+            }
+            foreach ($p in $packages) {
+              powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -p $p
+              if ($LASTEXITCODE) { throw "Check failed: $p" }
+            }
+            if ($group -eq 'explorer') {
+              cargo test --locked --release -p rust-explorer long_matches_exhaust_chain_without_underflow
+              if ($LASTEXITCODE) { throw 'DEFLATE release regression failed' }
+            }
+            foreach ($p in $packages) {
+              if ($p -eq 'winrust-common') { continue }
+              cargo build --locked --release -p $p
+              if ($LASTEXITCODE) { throw "Build failed: $p" }
+              Copy-Item "target/release/$p.exe" $out
+            }
+          }
+          Get-ChildItem $out -Filter *.exe | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-${{ matrix.group }}-a19652a8
+          path: validated-bin/*.exe
+          if-no-files-found: error
