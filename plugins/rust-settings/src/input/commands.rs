@@ -95,6 +95,11 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
             goto(hwnd, p);
             return;
         }
+        Cmd::BarAppearance(action) => {
+            let prompt = matches!(&action, topbar_opts::appearance::Action::ImportCode | topbar_opts::appearance::Action::Rename(_));
+            if let Some(m) = topbar_opts::appearance::run(hwnd, action) { say(m); }
+            if !prompt { refresh_page(hwnd); }
+        }
         Cmd::BarAction(id) => {
             if id == 6 && !once_more(label) { return; }
             if id == 1 {

@@ -195,6 +195,7 @@ pub(crate) enum Cmd {
     ResetColors,
     OpenPage(usize),
     BarAction(u8),
+    BarAppearance(crate::topbar_opts::appearance::Action),
     UiFont,
     ResetUiFont,
     /// Opens Windows Settings > Default apps on the page of this registered app; `true`: it is already the default.
@@ -247,6 +248,8 @@ pub(crate) struct Pick {
 }
 
 pub(crate) enum Prompt {
+    AppearanceImport,
+    AppearanceRename(String),
     Ssid,
     /// The proxy address (false) or the proxy script address (true).
     Proxy(bool),

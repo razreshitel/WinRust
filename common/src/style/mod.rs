@@ -22,6 +22,7 @@ mod palette;
 mod screens;
 mod storage;
 mod themes;
+pub mod bar_snapshot;
 mod windows_looks;
 mod classic;
 pub use classic::finish;
@@ -61,7 +62,7 @@ pub use palette::{
 };
 pub use screens::{Parts, ScreenDock, bar_screens, lend, save_screen_dock, screen_dock, screen_docks, shared_cfg, shared_parts};
 pub use storage::{SHARED_FILES, data_dir, data_file, is_writable, write_atomic_bytes};
-pub use themes::{Theme, reset_all, save_themes, themes, themes_from_text, themes_text};
+pub use themes::{Theme, clean_look_name, merge_looks, read_looks_file, rename_saved_look, reset_all, save_themes, themes, themes_from_text, themes_text, try_save_themes, unique_look_name};
 pub use windows_looks::{
     WindowsLooks, following_windows, refresh_windows_look, set_windows_looks, windows_looks,
 };

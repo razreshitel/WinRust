@@ -181,6 +181,7 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
         37 => (winrust_common::style::TOPBAR_SYSTEM_ICON_THEMES.into_iter().map(Into::into).collect(), Some(read_opt("topbar-system-icons.txt").min(5) as usize)),
         39 => (vec![t!("Пуск WinRust", "WinRust's Start", ar: "قائمة ابدأ في WinRust", ja: "WinRust のスタート", pt: "Iniciar do WinRust", zh: "WinRust 开始菜单", es: "Inicio de WinRust", de: "WinRust-Start", fr: "Démarrer de WinRust", tr: "WinRust Başlat", tw: "WinRust 開始功能表", ko: "WinRust 시작 메뉴", uk: "Пуск WinRust", pl: "Start WinRust").into(), t!("Другая программа…", "Another program…", ar: "برنامج آخر…", ja: "別のプログラム…", pt: "Outro programa…", zh: "其他程序…", es: "Otro programa…", de: "Anderes Programm…", fr: "Un autre programme…", tr: "Başka bir program…", tw: "其他程式…", ko: "다른 프로그램…", uk: "Інша програма…", pl: "Inny program…").into()], Some(usize::from(super::editors::start_program().is_some()))),
         38 => (vec![t!("Обычно", "As usual", ar: "كالمعتاد", ja: "通常どおり", pt: "Como sempre", zh: "照常", cs: "Obvykle", es: "Como siempre", de: "Wie üblich", fr: "Habituel", tr: "Normal", tw: "照常", ko: "평소대로", uk: "Звичайно", pl: "Jak zwykle").into(), t!("Открыть здесь", "Open it here", ar: "فتحه هنا", ja: "ここで開く", pt: "Abrir aqui", zh: "在此打开", cs: "Otevřít zde", es: "Abrirla aquí", de: "Hier öffnen", fr: "L'ouvrir ici", tr: "Burada aç", tw: "在此開啟", ko: "여기에서 열기", uk: "Відкрити тут", pl: "Otwórz tutaj").into(), t!("Открыть/перенести", "Open or bring it here", ar: "فتحه أو نقله إلى هنا", ja: "開く/ここへ移動", pt: "Abrir ou trazer para cá", zh: "在此打开或移到此处", cs: "Otevřít/přesunout sem", es: "Abrirla o traerla aquí", de: "Öffnen oder herholen", fr: "L'ouvrir ou l'amener ici", tr: "Aç veya buraya getir", tw: "在此開啟或移至此處", ko: "열기/여기로 이동", uk: "Відкрити/перенести", pl: "Otwórz lub przenieś tutaj").into()], Some(read_opt("topbar-open-here.txt").min(2) as usize)),
+        40..=42 => super::appearance::choices(id),
         _ => super::editors::extra_choices(id).unwrap_or((vec![], None)),
     }
 }
@@ -228,6 +229,7 @@ pub(super) fn choose(owner: HWND, id: u8, i: usize) {
         37 => write_opt("topbar-system-icons.txt", i.min(5) as u32, 0),
         38 => write_opt("topbar-open-here.txt", i.min(2) as u32, 0),
         39 => super::editors::choose_start_program(owner, i),
+        40..=42 => super::appearance::choose(owner, id, i),
         _ => { super::editors::extra_choose(id, i); }
     }
 }

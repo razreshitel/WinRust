@@ -23,8 +23,7 @@ thread_local! {
 }
 
 pub(super) fn clean_name(s: &str) -> String {
-    let one: String = s.chars().map(|c| if matches!(c, '\t' | '\r' | '\n') { ' ' } else { c }).collect();
-    one.trim().chars().take(60).collect::<String>().trim_end().to_string()
+    i18n::style::clean_look_name(s)
 }
 
 /// True when saved look `th` is on screen: its colors and opacity match now. The base theme may differ
@@ -45,11 +44,7 @@ pub(super) fn active_look(list: &[i18n::style::Theme], now: &i18n::style::Theme)
 }
 
 pub(super) fn unique_look_name(list: &[i18n::style::Theme], base: &str) -> String {
-    let taken = |n: &str| list.iter().any(|t| t.name.to_lowercase() == n.to_lowercase());
-    if !taken(base) {
-        return base.to_string();
-    }
-    (2..).map(|i| format!("{base} ({i})")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+    i18n::style::unique_look_name(list, base)
 }
 
 pub(super) fn open_field(mode: FieldMode, text: String) {
@@ -62,32 +57,14 @@ fn rename_look(k: usize, s: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err(t!("Имя не может быть пустым", "The name cannot be empty", ar: "لا يمكن أن يكون الاسم فارغًا", ja: "名前は空にできません", pt: "O nome não pode ficar vazio", zh: "名称不能为空", es: "El nombre no puede estar vacío", tw: "名稱不可為空白", uk: "Ім'я не може бути порожнім", fr: "Le nom ne peut pas être vide", de: "Der Name darf nicht leer sein", tr: "Ad boş olamaz", pl: "Nazwa nie może być pusta").to_string());
     }
-    let mut list = i18n::style::themes();
+    let list = i18n::style::themes();
     let Some(old) = list.get(k).map(|t| t.name.clone()) else {
         return Err(t!("Этот вид больше не существует", "This look no longer exists", ar: "لم يعد هذا المظهر موجودًا", ja: "この外観はもうありません", pt: "Esta aparência não existe mais", zh: "此外观已不存在", es: "Este aspecto ya no existe", tw: "此外觀已不存在", uk: "Цього вигляду більше не існує", fr: "Cette apparence n’existe plus", de: "Dieses Design gibt es nicht mehr", tr: "Bu görünüm artık yok", pl: "Ten wygląd już nie istnieje").to_string());
     };
     if list.iter().enumerate().any(|(i, t)| i != k && t.name.to_lowercase() == name.to_lowercase()) {
         return Err(t!("Такое имя уже есть", "That name is already used", ar: "هذا الاسم مستخدم بالفعل", ja: "その名前はすでに使われています", pt: "Esse nome já está em uso", zh: "该名称已被使用", es: "Ese nombre ya está en uso", tw: "此名稱已被使用", uk: "Таке ім'я вже існує", fr: "Ce nom est déjà utilisé", de: "Dieser Name wird schon verwendet", tr: "Bu ad zaten kullanılıyor", pl: "Ta nazwa jest już używana").to_string());
     }
-    if name == old {
-        return Ok(());
-    }
-    list[k].name = name.clone();
-    i18n::style::save_themes(&list);
-    let mut wn = i18n::style::windows_looks();
-    let mut changed = false;
-    if wn.light == old {
-        wn.light = name.clone();
-        changed = true;
-    }
-    if wn.dark == old {
-        wn.dark = name;
-        changed = true;
-    }
-    if changed {
-        let _ = i18n::style::set_windows_looks(&wn);
-    }
-    Ok(())
+    i18n::style::rename_saved_look(&old, &name).map_err(|e| e.to_string())
 }
 
 fn import_code(s: &str) -> Result<(), String> {

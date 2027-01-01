@@ -4,6 +4,7 @@
 use super::*;
 use std::path::PathBuf;
 
+pub(crate) mod appearance;
 pub(crate) mod barmenu_ui; pub(crate) mod cards; pub(crate) mod editors;
 pub(crate) mod position_ui;
 pub(crate) mod preview;

@@ -83,33 +83,12 @@ pub(super) unsafe fn export_looks() {
 /// a name the set already holds comes in as "Name 2", and a look the set has word for word stays out.
 pub(super) unsafe fn import_looks() {
     let Some(path) = ask_look_file(false) else { return };
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(imported) = i18n::style::read_looks_file(std::path::Path::new(&path)) else {
         look_msg(t!("Не удалось прочитать файл", "Could not read the file", ar: "تعذّرت قراءة الملف", ja: "ファイルを読み込めませんでした", pt: "Não foi possível ler o arquivo", zh: "无法读取文件", es: "No se pudo leer el archivo", de: "Die Datei konnte nicht gelesen werden", fr: "Impossible de lire le fichier", tr: "Dosya okunamadı", tw: "無法讀取檔案", ko: "파일을 읽을 수 없습니다", uk: "Не вдалося прочитати файл", pl: "Nie udało się odczytać pliku"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
         return;
     };
-    // UTF-8, or the UTF-16 a Notepad "Unicode" save leaves (a byte order mark says which)
-    let text = if bytes.starts_with(&[0xFF, 0xFE]) {
-        String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<u16>>())
-    } else {
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
     let mut list = i18n::style::themes();
-    let mut added = 0usize;
-    for t in i18n::style::themes_from_text(&text) {
-        let mut name = t.name.clone();
-        let mut k = 2;
-        loop {
-            match list.iter().find(|x| x.name == name) {
-                None => break,
-                Some(x) if x.style == t.style && x.colors == t.colors && x.opacity == t.opacity => { name.clear(); break; } // the set has this look already
-                Some(_) => { name = format!("{} {}", t.name, k); k += 1; }
-            }
-        }
-        if !name.is_empty() {
-            list.push(i18n::style::Theme { name, ..t });
-            added += 1;
-        }
-    }
+    let added = i18n::style::merge_looks(&mut list, imported);
     if added == 0 {
         look_msg(t!("В файле нет новых видов", "No new looks in the file", ar: "لا توجد مظاهر جديدة في الملف", ja: "ファイルに新しい外観はありません", pt: "Nenhuma aparência nova no arquivo", zh: "文件中没有新外观", es: "No hay aspectos nuevos en el archivo", de: "Keine neuen Designs in der Datei", fr: "Aucune nouvelle apparence dans le fichier", tr: "Dosyada yeni görünüm yok", tw: "檔案中沒有新外觀", ko: "파일에 새로운 모양이 없습니다", uk: "У файлі немає нових оформлень", pl: "W pliku nie ma nowych wyglądów"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION);
     } else {

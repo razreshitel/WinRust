@@ -108,10 +108,68 @@ pub fn themes() -> Vec<Theme> {
     read_file("themes.txt").unwrap_or_default().trim_start_matches('\u{FEFF}').lines().filter_map(Theme::parse).collect()
 }
 
+pub fn try_save_themes(t: &[Theme]) -> std::io::Result<()> {
+    write_file("themes.txt", &themes_text(t))?;
+    if windows_looks::reload() { broadcast(); }
+    Ok(())
+}
+
 pub fn save_themes(t: &[Theme]) {
-    if write_file("themes.txt", &t.iter().map(|t| t.line() + "\n").collect::<String>()).is_ok() && windows_looks::reload() {
-        broadcast();
+    let _ = try_save_themes(t);
+}
+
+pub fn clean_look_name(name: &str) -> String {
+    name.replace(['\t', '\r', '\n'], " ").trim().chars().take(60).collect::<String>().trim_end().to_owned()
+}
+
+pub fn unique_look_name(list: &[Theme], base: &str) -> String {
+    let taken = |n: &str| list.iter().any(|t| t.name.to_lowercase() == n.to_lowercase());
+    if !taken(base) { return base.to_owned(); }
+    (2..).map(|i| format!("{base} ({i})")).find(|n| !taken(n)).unwrap_or_else(|| base.to_owned())
+}
+
+pub fn merge_looks(list: &mut Vec<Theme>, imported: Vec<Theme>) -> usize {
+    let mut added = 0;
+    for t in imported {
+        let mut name = t.name.clone();
+        let mut k = 2;
+        loop {
+            match list.iter().find(|x| x.name == name) {
+                None => break,
+                Some(x) if x.style == t.style && x.colors == t.colors && x.opacity == t.opacity => { name.clear(); break; }
+                Some(_) => { name = format!("{} {}", t.name, k); k += 1; }
+            }
+        }
+        if !name.is_empty() {
+            list.push(Theme { name, ..t });
+            added += 1;
+        }
     }
+    added
+}
+
+pub fn rename_saved_look(old: &str, name: &str) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    let name = clean_look_name(name);
+    if name.is_empty() { return Err(ErrorKind::InvalidInput.into()); }
+    let before = themes();
+    let mut list = before.clone();
+    let i = list.iter().position(|t| t.name == old).ok_or(ErrorKind::NotFound)?;
+    if list.iter().enumerate().any(|(j,t)| i != j && t.name.to_lowercase() == name.to_lowercase()) {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    if name == old { return Ok(()); }
+    list[i].name = name.clone();
+    let mut pair = windows_looks();
+    let changed = pair.light == old || pair.dark == old;
+    if pair.light == old { pair.light = name.clone(); }
+    if pair.dark == old { pair.dark = name; }
+    try_save_themes(&list)?;
+    if changed && let Err(e) = super::set_windows_looks(&pair) {
+        try_save_themes(&before)?;
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// The saved looks as text: one look per line, the same lines `themes.txt` carries — what an export writes and
@@ -123,6 +181,21 @@ pub fn themes_text(t: &[Theme]) -> String {
 /// The looks a text carries: every line that parses as one, in order (comments and anything else are left out).
 pub fn themes_from_text(text: &str) -> Vec<Theme> {
     text.trim_start_matches('\u{FEFF}').lines().filter_map(Theme::parse).collect()
+}
+
+pub fn read_looks_file(path: &std::path::Path) -> std::io::Result<Vec<Theme>> {
+    use std::io::{self, Read};
+    let mut bytes=Vec::new();
+    crate::user_fs::run(|| std::fs::File::open(path)?.take(4*1024*1024+1).read_to_end(&mut bytes))?;
+    if bytes.len()>4*1024*1024 { return Err(io::ErrorKind::InvalidData.into()); }
+    Ok(decode_looks_file(&bytes))
+}
+
+fn decode_looks_file(bytes: &[u8]) -> Vec<Theme> {
+    let content=if bytes.starts_with(&[0xFF,0xFE]) {
+        String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0],c[1]])).collect::<Vec<_>>())
+    } else { String::from_utf8_lossy(bytes).into_owned() };
+    themes_from_text(&content)
 }
 
 /// Everything the bar settings window sets, back to how a fresh install looks (the saved templates stay).
@@ -140,3 +213,26 @@ pub fn reset_all() {
     Theme { name: String::new(), style: Style::Normal, colors: [u32::MAX; 8], opacity: 100 }.apply();
 }
 
+
+#[cfg(test)]
+mod saved_look_tests {
+    use super::*;
+
+    #[test]
+    fn imported_looks_keep_existing_and_skip_exact_duplicates() {
+        let old = Theme { name: "Day".into(), style: Style::Win11Light, colors: [u32::MAX; 8], opacity: 100 };
+        let mut looks = vec![old.clone()];
+        let mut changed = old.clone();
+        changed.opacity = 70;
+        assert_eq!(merge_looks(&mut looks, vec![old.clone(), changed.clone(), changed]), 1);
+        assert_eq!(looks[0], old);
+        assert_eq!(looks[1].name, "Day 2");
+        assert_eq!(looks[1].opacity, 70);
+        assert_eq!(unique_look_name(&looks, "day"), "day (2)");
+        assert_eq!(clean_look_name("  long\tname\n "), "long name");
+        let text=themes_text(&looks);
+        assert_eq!(decode_looks_file(text.as_bytes()), looks);
+        let wide=[vec![0xff,0xfe],text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()].concat();
+        assert_eq!(decode_looks_file(&wide),looks);
+    }
+}

@@ -28,6 +28,8 @@ pub(super) unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
             Prompt::EapUser(_) => 64,
             Prompt::HotName => 32,
             Prompt::HotPass => 63,
+            Prompt::AppearanceImport => 1024,
+            Prompt::AppearanceRename(_) => 60,
             _ => 128,
         };
         let mut rc: RECT = std::mem::zeroed();
@@ -42,7 +44,7 @@ pub(super) unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
         SendMessageW(ed, WM_SETFONT, font as usize, 0);
         SendMessageW(ed, EM_LIMITTEXT, limit, 0);
         SendMessageW(ed, EM_SETMARGINS, 3, (6 * dpi / 96 * 0x10001) as isize); // left and right
-        if let Prompt::Dns(prefill) | Prompt::Ipv4(prefill) = &pr {
+        if let Prompt::Dns(prefill) | Prompt::Ipv4(prefill) | Prompt::AppearanceRename(prefill) = &pr {
             if !prefill.is_empty() {
                 SetWindowTextW(ed, wide(prefill).as_ptr());
                 SendMessageW(ed, EM_SETSEL, 0, -1);
@@ -58,7 +60,7 @@ pub(super) unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
 /// The field's text; the buffer it passed through is wiped (it may be a password).
 pub(super) unsafe fn edit_text(ed: isize) -> String {
     unsafe {
-        let mut buf = vec![0u16; 320];
+        let mut buf = vec![0u16; (GetWindowTextLengthW(ed as HWND).max(0) as usize).min(2048) + 1];
         let n = GetWindowTextW(ed as HWND, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
         let s = String::from_utf16_lossy(&buf[..n]);
         buf.fill(0);
@@ -114,6 +116,14 @@ pub(super) unsafe fn submit_prompt(hwnd: HWND) {
         let ed = APP.with_borrow(|a| a.edit);
         let mut s = edit_text(ed);
         match APP.with_borrow_mut(|a| a.prompt.take()) {
+            Some(Prompt::AppearanceImport) => match topbar_opts::appearance::import_code(&s) {
+                Ok(()) => { close_prompt(hwnd); refresh_page(hwnd); }
+                Err(m) => APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::AppearanceImport), Some(m))),
+            },
+            Some(Prompt::AppearanceRename(name)) => match topbar_opts::appearance::rename(&name, &s) {
+                Ok(()) => { close_prompt(hwnd); refresh_page(hwnd); }
+                Err(m) => APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::AppearanceRename(name)), Some(m))),
+            },
             Some(Prompt::Ssid) if s.trim().is_empty() || s.len() > 32 => {
                 APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::Ssid), Some(t!("Имя сети: от 1 до 32 байт", "Network name: 1 to 32 bytes", ar: "اسم الشبكة: من 1 إلى 32 بايت", ja: "ネットワーク名: 1 ～ 32 バイト", pt: "Nome da rede: de 1 a 32 bytes", zh: "网络名称：1 到 32 字节", es: "Nombre de red: de 1 a 32 bytes", de: "Netzwerkname: 1 bis 32 Byte", fr: "Nom du réseau : 1 à 32 octets", tr: "Ağ adı: 1-32 bayt", tw: "網路名稱：1 至 32 位元組", uk: "Назва мережі: від 1 до 32 байтів", pl: "Nazwa sieci: od 1 do 32 bajtów").into())));
             }
