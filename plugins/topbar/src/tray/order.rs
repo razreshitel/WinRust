@@ -1,6 +1,7 @@
 //! topbar: tray icon clicks, bar vs overflow ordering, and persisted overflow order.
 
 use super::*;
+use super::prefs;
 
 thread_local! {
     pub(super) static OVER_ORDER: RefCell<OverflowOrder> = RefCell::new(OverflowOrder::read(appdata_file("topbar-overflow-order.txt")));
@@ -64,8 +65,19 @@ fn with_tray<R>(f: impl FnOnce(&[TIcon], &[String], bool) -> R) -> R {
     SHOWN.with_borrow(|shown| TAPPS.with_borrow(|icons| f(icons, shown.as_deref().unwrap_or_default(), all)))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_SHOWN_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+fn shown_file() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_SHOWN_FILE.with_borrow(Clone::clone) { return path; }
+    appdata_file("topbar-tray.txt")
+}
+
 fn kept(icon: &TIcon, shown: &[String], all: bool) -> bool {
-    all || shown.contains(&icon.key)
+    prefs::rank(shown, &icon.key, &icon.overflow_key, all).is_some()
 }
 
 /// Indices into TAPPS of the icons kept on the bar; the rest live in the chevron flyout ("every icon" keeps none there).
@@ -80,8 +92,7 @@ pub(crate) fn bar_idx() -> Vec<usize> {
         }
         // Look up each rank once. The registration index breaks ties for duplicate and unsaved keys.
         let mut ranked: Vec<_> = visible.filter_map(|(i, icon)| {
-            let rank = shown.iter().position(|key| *key == icon.key);
-            (all || rank.is_some()).then_some((rank.unwrap_or(usize::MAX), i))
+            prefs::rank(shown, &icon.key, &icon.overflow_key, all).map(|rank| (rank, i))
         }).collect();
         ranked.sort_unstable();
         ranked.into_iter().map(|(_, i)| i).collect()
@@ -106,16 +117,17 @@ fn move_registered(cur: &mut Vec<String>, keys: impl IntoIterator<Item = String>
 /// A tray icon dragged onto another one on the bar.
 pub(crate) fn drag_shown(key: &str, target: &str) {
     let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
-    // "show every icon": what is on the bar need not be in the list yet
-    let keys: Vec<String> = TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect());
-    move_registered(&mut cur, keys, key, target);
-    let _ = winrust_common::user_fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
+    let mut keys: Vec<String> = TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].overflow_key.clone()).collect());
+    if !keys.iter().any(|k| k == key) || !keys.iter().any(|k| k == target) { return; }
+    move_key(&mut keys, key, target);
+    prefs::ordered(&mut cur, keys);
+    let _ = winrust_common::user_fs::write(shown_file(), prefs::durable_text(&cur));
     SHOWN.set(Some(cur));
     unsafe { second::invalidate(); }
 }
 
 /// Windows 11 keeps a "show on the taskbar" choice per icon (Settings, Personalization, Taskbar, other system tray icons):
-/// the bar starts from it until the user makes choices of their own here. Exe names, lowercase, as `TIcon::key`.
+/// The user may override these choices.
 /// Windows 10 has only the global "Always show all icons", which `style::tray_all` follows.
 pub(crate) fn windows_promoted() -> Option<Vec<String>> {
     if !winrust_common::win11() {
@@ -127,8 +139,16 @@ pub(crate) fn windows_promoted() -> Option<Vec<String>> {
         .into_iter()
         .map(|id| format!(r"{KEY}\{id}"))
         .filter(|k| reg::get_dword(k, "IsPromoted") == Some(1))
-        .filter_map(|k| reg::get_text(&k, "ExecutablePath"))
-        .filter_map(|p| p.rsplit('\\').next().map(str::to_lowercase))
+        .filter_map(|k| {
+            let exe = reg::get_text(&k, "ExecutablePath")?.to_lowercase();
+            if let Some(guid) = reg::get_text(&k, "IconGuid").and_then(|s| prefs::guid_bytes(&s)) {
+                return Some(format!("+{}", prefs::base_key(&exe, 0, guid)));
+            }
+            if exe.contains('\\') && let Some(uid) = reg::get_dword(&k, "UID") {
+                return Some(format!("+{}", prefs::base_key(&exe, uid, [0; 16])));
+            }
+            exe.rsplit('\\').next().map(str::to_owned)
+        })
         .collect();
     (!shown.is_empty()).then_some(shown)
 }
@@ -181,7 +201,7 @@ impl OverflowOrder {
 pub(super) fn overflow_key(icons: &mut [TIcon], exe: &str, uid: u32, guid: [u8; 16], hwnd: HWND) -> String {
     if guid != [0; 16] { return format!("{:032x}", u128::from_be_bytes(guid)); }
     if exe.is_empty() { return format!("\0{uid}:{:x}", hwnd as usize); }
-    let base = if exe.rsplit('\\').next() == Some("intelgraphicssoftware.exe") { exe.to_owned() } else { format!("{uid}:{exe}") };
+    let base = prefs::base_key(exe, uid, guid);
     let instance = |h: HWND| format!("{base}\0{:x}", h as usize);
     let mut ambiguous = false;
     for t in icons {
@@ -246,14 +266,6 @@ pub(crate) fn over_idx() -> Vec<usize> {
     })
 }
 
-/// Adds `key` to the shown list, or removes it when it is already there.
-pub(super) fn flip_shown(cur: &mut Vec<String>, key: &str) {
-    match cur.iter().position(|k| k == key) {
-        Some(p) => drop(cur.remove(p)),
-        None => cur.push(key.to_string()),
-    }
-}
-
 /// Back to the icons a fresh install keeps on the bar.
 pub(crate) fn reset_shown() {
     let _ = winrust_common::user_fs::remove_file(appdata_file("topbar-tray.txt"));
@@ -263,10 +275,33 @@ pub(crate) fn reset_shown() {
 }
 
 pub(crate) fn toggle_shown(key: &str) {
-    let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_else(|| TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect()));
-    flip_shown(&mut cur, key);
-    let _ = winrust_common::user_fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
+    let all = show_all_icons();
+    let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
+    let Some(was) = TAPPS.with_borrow(|t| t.iter().find(|x| !x.hidden && x.overflow_key == key).map(|x| kept(x, &cur, all))) else { return; };
+    if all {
+        i18n::style::set_tray_all(false);
+        prefs::leave_all(&mut cur);
+    }
+    prefs::set_choice(&mut cur, key, !was);
+    let _ = winrust_common::user_fs::write(shown_file(), prefs::durable_text(&cur));
     SHOWN.set(Some(cur));
     unsafe { second::invalidate(); }
 }
 
+pub(crate) fn choice_rows(shown: &[String], all: bool) -> Vec<(String, String, bool)> {
+    TAPPS.with_borrow(|t| t.iter().filter(|x| !x.hidden).enumerate().map(|(i, x)| {
+        let tip = x.tip.lines().next().unwrap_or("").trim();
+        let name = if tip.is_empty() { x.key.as_str() } else { tip };
+        let duplicate = t.iter().filter(|y| !y.hidden).filter(|y| {
+            let tip = y.tip.lines().next().unwrap_or("").trim();
+            (if tip.is_empty() { y.key.as_str() } else { tip }) == name
+        }).count() > 1;
+        let label = if duplicate || name.is_empty() { format!("{name} ({})", i + 1) } else { name.to_owned() };
+        (x.overflow_key.clone(), label, kept(x, shown, all))
+    }).collect())
+}
+
+pub(crate) fn choices() -> Vec<(String, String, bool)> {
+    let all = show_all_icons();
+    SHOWN.with_borrow(|s| choice_rows(s.as_deref().unwrap_or_default(), all))
+}

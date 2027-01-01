@@ -383,20 +383,6 @@ mod bar_tests {
     }
 
     #[test]
-    fn tray_menu_entries_deduplicate_by_process_key() {
-        let got = super::dedup_tray_entries([
-            ("openmausbot.exe".into(), String::new()),
-            ("discord.exe".into(), "Discord".into()),
-            ("OpenMausBot.exe".into(), "OpenMausBot".into()),
-            ("discord.exe".into(), "Discord Helper".into()),
-        ]);
-        assert_eq!(got, vec![
-            ("openmausbot.exe".into(), "OpenMausBot".into()),
-            ("discord.exe".into(), "Discord".into()),
-        ]);
-    }
-
-    #[test]
     fn work_area_fights_end() {
         let mut g = (0, 0);
         let ok: Vec<bool> = (0..5).map(|i| { let (n, ok) = super::drift_gate(g, 1000 + i); g = n; ok }).collect();

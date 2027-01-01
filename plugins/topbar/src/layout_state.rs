@@ -79,7 +79,7 @@ thread_local! { pub(crate) static TRAY_DRAG: RefCell<Option<String>> = const { R
 /// The key of the tray icon kept on the bar that hit `h` is, None for anything else (the chevron too).
 pub(crate) fn tray_key(h: i32) -> Option<String> {
     let slot = usize::try_from(h - TAPP).ok().filter(|s| (1..100).contains(s))?;
-    bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| x.key.clone())))
+    bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| x.overflow_key.clone())))
 }
 // where each button was last drawn (x), so one that changed slot glides there instead of jumping (Windows-style reorder)
 thread_local! { pub(crate) static SLIDE: RefCell<Vec<(DragButton, f32)>> = const { RefCell::new(Vec::new()) }; }

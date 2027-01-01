@@ -7,6 +7,7 @@ pub(super) mod hover;
 mod msg;
 mod proc;
 mod order;
+pub(crate) mod prefs;
 mod rows;
 pub(crate) use rows::{Rows, tip_center};
 mod reserve;
@@ -18,7 +19,7 @@ mod tray_tests;
 pub(crate) use msg::window_pid;
 pub(crate) use proc::{tray_px, main_icon_bounds, slot_bounds, overflow_icon_bounds};
 pub(crate) use proc::tray_proc;
-pub(crate) use order::{tray_click, bar_idx, drag_shown, windows_promoted, chevron_shown, tray_count, tray_slot, drag_overflow, over_idx, reset_shown, toggle_shown};
+pub(crate) use order::{tray_click, bar_idx, drag_shown, windows_promoted, chevron_shown, tray_count, tray_slot, drag_overflow, over_idx, reset_shown, toggle_shown, choices, choice_rows};
 #[cfg(test)]
 pub(crate) use order::TEST_SHOW_ALL;
 

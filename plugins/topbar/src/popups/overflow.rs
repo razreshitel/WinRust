@@ -174,32 +174,10 @@ pub(crate) unsafe fn fly_over(bar: HWND, cx: i32) {
     SetWindowPos(w, null_mut(), x, y + now.top - was, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); // still sliding in
 }
 
-/// Deduplicates tray menu entries by process key (`toggle_shown` acts on the exe key), keeping first-seen order and
-/// preferring a non-empty tooltip if a later icon for the same process provides one (#615).
-pub(crate) fn dedup_tray_entries<I>(entries: I) -> Vec<(String, String)>
-where
-    I: IntoIterator<Item = (String, String)>,
-{
-    let mut out: Vec<(String, String)> = Vec::new();
-    for (key, tip) in entries {
-        if let Some(existing) = out.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&key)) {
-            if existing.1.is_empty() && !tip.is_empty() {
-                existing.1 = tip;
-            }
-        } else {
-            out.push((key, tip));
-        }
-    }
-    out
-}
-
 /// Right-click on the tray list background: checked list of which tray icons stay on the bar (touchpad-friendly: two-finger tap).
 pub(crate) unsafe fn choose_shown() {
-    let shown = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
-    let all: Vec<(String, String)> = TAPPS.with_borrow(|t| {
-        dedup_tray_entries(t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())))
-    });
-    let items = all.iter().map(|(key, tip)| fly::MItem::new(if tip.is_empty() { key.clone() } else { tip.clone() }).on(shown.contains(key))).collect();
+    let all = tray::choices();
+    let items = all.iter().map(|(_, label, shown)| fly::MItem::new(label.clone()).on(*shown)).collect();
     let head = (
         null_mut(),
         "\u{E7F4}",
@@ -208,7 +186,7 @@ pub(crate) unsafe fn choose_shown() {
     );
     let bar = BAR.load(Relaxed) as HWND;
     fly::menu(tip_cx(&bar_layout(bar), TAPP), Some(head), items, move |i| {
-        if let Some((key, _)) = all.get(i) {
+        if let Some((key, _, _)) = all.get(i) {
             toggle_shown(key);
             unsafe { fly_refresh() };
         }

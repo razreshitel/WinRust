@@ -16,15 +16,14 @@ fn strip_at_the_monitors_edge() {
 #[test]
 fn each_monitor_keeps_its_own_tray_icons() {
     let (a, b) = ([1920, 0, 3840, 1080], [-1280, 0, 0, 1024]);
-    let f = customize("", a, &[], "steam");
-    let f = customize(&f, b, &[], "discord");
-    assert_eq!(kept(&f, a), ["steam"]);
-    assert_eq!(kept(&f, b), ["discord"]);
-    let empty = customize(&f, a, &kept(&f, a), "steam");
-    assert_eq!(kept(&empty, a), [""]);
-    assert_eq!(kept(&empty, b), ["discord"]);
-    let mirrored = ["a".to_string(), "a".to_string(), "b".to_string()];
-    assert_eq!(kept(&customize("", a, &mirrored, "b"), a), ["a"]);
+    let f = customize("", a, &["aida64.exe".into()], "1:aida64.exe", true);
+    let f = customize(&f, b, &[], "2:aida64.exe", false);
+    assert_eq!(kept(&f, a), ["aida64.exe", "-1:aida64.exe"]);
+    assert_eq!(kept(&f, b), ["+2:aida64.exe"]);
+    assert!(tray::prefs::rank(&kept(&f, a), "aida64.exe", "1:aida64.exe", false).is_none());
+    assert!(tray::prefs::rank(&kept(&f, a), "aida64.exe", "2:aida64.exe", false).is_some());
+    let f = customize(&f, b, &kept(&f, b), "2:aida64.exe", true);
+    assert_eq!(kept(&f, b), ["-2:aida64.exe"]);
 }
 
 #[test]

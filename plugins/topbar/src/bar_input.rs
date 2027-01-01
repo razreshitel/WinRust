@@ -212,6 +212,9 @@ pub(super) unsafe fn on_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
                 if let Some(target) = tray_key(h) {
                     if target == key { click(h, true, false); } else { drag_shown(&key, &target); }
                     InvalidateRect(hwnd, null(), 0);
+                } else if h == TAPP && chevron_shown() {
+                    toggle_shown(&key);
+                    fly_refresh();
                 }
             }
             let drag = BUTTON_DRAG.take();

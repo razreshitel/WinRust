@@ -120,7 +120,7 @@ pub(crate) struct TIcon {
     pub(crate) standard_tip: bool,
     pub(crate) tip: String,
     pub(crate) overflow_key: String, // stable per-icon key for the order inside the chevron
-    pub(crate) key: String, // owner exe file name, lower-case: what the "keep on the bar" choice is stored under
+    pub(crate) key: String, // legacy app key
 }
 #[repr(C)]
 pub(crate) struct Cds {
@@ -264,7 +264,7 @@ thread_local! {
     pub(crate) static BTNS: RefCell<Vec<Btn>> = const { RefCell::new(Vec::new()) }; // [0] is always Start (pin None, no wins)
     pub(crate) static BUTTON_ORDER: RefCell<Vec<DragButton>> = const { RefCell::new(Vec::new()) };
     pub(crate) static TAPPS: RefCell<Vec<TIcon>> = const { RefCell::new(Vec::new()) };
-    pub(crate) static SHOWN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) }; // tray icons kept on the bar (by exe); None = none: every tray icon lives in the chevron flyout
+    pub(crate) static SHOWN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) }; // tray icon preferences
     pub(crate) static TRAYFLY: Cell<HWND> = const { Cell::new(null_mut()) };
     pub(crate) static HOT: Cell<i32> = const { Cell::new(NONE) };
     pub(crate) static ORDER: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // unpinned windows in the order their buttons were added

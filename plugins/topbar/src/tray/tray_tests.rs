@@ -168,14 +168,46 @@ mod tray_cases {
     }
 
     #[test]
-    fn flip_shown_adds_and_removes() {
-        let mut v = vec!["a.exe".into(), "b.exe".into()];
-        flip_shown(&mut v, "c.exe");
-        assert_eq!(v, ["a.exe", "b.exe", "c.exe"]);
-        flip_shown(&mut v, "b.exe");
-        assert_eq!(v, ["a.exe", "c.exe"]);
-        flip_shown(&mut v, "b.exe");
-        assert_eq!(v, ["a.exe", "c.exe", "b.exe"]);
+    fn separate_sensor_icons_keep_their_own_slots_and_labels() {
+        let icon = |uid, tip: &str| TIcon {
+            hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
+            hidden: false, standard_tip: false, tip: tip.into(), key: "aida64.exe".into(),
+            overflow_key: format!("{uid}:aida64.exe"),
+        };
+        let apps = TAPPS.replace(vec![icon(2622, "GPU TDP"), icon(1312, "GPU Memory"), icon(1311, "GPU Hotspot")]);
+        let shown = SHOWN.replace(Some(vec!["aida64.exe".into(), "-2622:aida64.exe".into()]));
+        let all = TEST_SHOW_ALL.replace(Some(false));
+        assert_eq!(bar_idx(), [1, 2]);
+        assert_eq!(over_idx(), [0]);
+        assert_eq!(tray_count(), 3);
+        assert!(chevron_shown());
+        let rows = choices();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.iter().map(|r| r.2).collect::<Vec<_>>(), [false, true, true]);
+        TAPPS.with_borrow_mut(|icons| icons[0].tip = "GPU TDP 71%".into());
+        assert_eq!(bar_idx(), [1, 2]);
+        let path = std::env::temp_dir().join(format!("WinRust-tray-choice-{}.txt", std::process::id()));
+        let prior_file = TEST_SHOWN_FILE.replace(Some(path.clone()));
+        toggle_shown(&rows[0].0);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        SHOWN.set(Some(saved.lines().map(str::to_owned).collect()));
+        assert_eq!(bar_idx().len(), 3);
+        assert!(!chevron_shown());
+        toggle_shown(&rows[0].0);
+        assert_eq!(bar_idx(), [1, 2]);
+        assert_eq!(over_idx(), [0]);
+        drag_shown(&rows[2].0, &rows[1].0);
+        assert_eq!(bar_idx(), [2, 1]);
+        assert_eq!(over_idx(), [0]);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        SHOWN.set(Some(saved.lines().map(str::to_owned).collect()));
+        assert_eq!(bar_idx(), [2, 1]);
+        assert_eq!(over_idx(), [0]);
+        TEST_SHOWN_FILE.set(prior_file);
+        std::fs::remove_file(path).unwrap();
+        TEST_SHOW_ALL.set(all);
+        SHOWN.set(shown);
+        TAPPS.set(apps);
     }
 
     #[test]

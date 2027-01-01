@@ -30,22 +30,26 @@ pub(super) fn icons(hwnd: HWND) -> Vec<usize> {
     if file.is_empty() && side_titles() { return tray::bar_idx(); }
     let keys = kept(&file, monitor_of(hwnd));
     if keys.is_empty() && side_titles() { return tray::bar_idx(); }
-    TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && keys.contains(&t[i].key)).collect())
+    TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && tray::prefs::rank(&keys, &t[i].key, &t[i].overflow_key, false).is_some()).collect())
 }
 
-// An empty key marks an explicitly empty tray. Removing the last icon must not
-// switch the bar back to mirroring the primary monitor.
-pub(super) fn customize(file: &str, monitor: [i32; 4], initial: &[String], key: &str) -> String {
+pub(super) fn customize(file: &str, monitor: [i32; 4], initial: &[String], key: &str, was: bool) -> String {
     let prefix = format!("{},{}\t", monitor[0], monitor[1]);
     let mut lines: Vec<String> = file.lines().filter(|l| !l.starts_with(&prefix)).map(str::to_owned).collect();
-    let mut seen = std::collections::HashSet::new();
-    for k in initial.iter().filter(|k| !k.is_empty() && k.as_str() != key) {
-        if seen.insert(k) { lines.push(format!("{prefix}{k}")); }
-    }
-    if !initial.iter().any(|k| k == key) {
-        lines.push(format!("{prefix}{key}"));
-    } else if seen.is_empty() {
-        lines.push(prefix);
+    let mut keys = initial.to_vec();
+    keys.retain(|k| !k.is_empty());
+    tray::prefs::set_choice(&mut keys, key, !was);
+    lines.extend(keys.iter().map(|key| format!("{prefix}{key}")));
+    lines.join("\n")
+}
+
+fn durable_monitors(file: &str) -> String {
+    let mut lines: Vec<_> = file.lines().filter(|l| !l.contains('\0')).map(str::to_owned).collect();
+    for line in file.lines().filter(|l| l.contains('\0')) {
+        if let Some((id, _)) = line.split_once('\t') {
+            let prefix = format!("{id}\t");
+            if !lines.iter().any(|l| l.starts_with(&prefix)) { lines.push(prefix); }
+        }
     }
     lines.join("\n")
 }
@@ -55,17 +59,17 @@ pub(super) unsafe fn choose(hwnd: HWND) {
     let mut keys = kept(&kept_file(), monitor);
     if keys.is_empty() && side_titles() {
         let shown = tray::bar_idx();
-        keys = TAPPS.with_borrow(|t| shown.iter().map(|&i| t[i].key.clone()).collect());
+        keys = TAPPS.with_borrow(|t| shown.iter().map(|&i| format!("+{}", t[i].overflow_key)).collect());
     }
-    let all: Vec<(String, String)> = TAPPS.with_borrow(|t| t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())).collect());
-    let items = all.iter().map(|(key, tip)| fly::MItem::new(if tip.is_empty() { key.clone() } else { tip.clone() }).on(keys.contains(key))).collect();
+    let all = tray::choice_rows(&keys, false);
+    let items = all.iter().map(|(_, label, shown)| fly::MItem::new(label.clone()).on(*shown)).collect();
     let head = (null_mut(), "\u{E7F4}", t!("Значки на этом мониторе", "Icons on this monitor", ja: "このモニターのアイコン", pt: "Ícones neste monitor", zh: "此显示器上的图标", es: "Iconos en este monitor", de: "Symbole auf diesem Monitor", fr: "Icônes sur cet écran", tr: "Bu ekrandaki simgeler", tw: "此顯示器上的圖示", uk: "Значки на цьому моніторі", ar: "الأيقونات على هذه الشاشة", pl: "Ikony na tym monitorze").to_string(), t!("Нажмите, чтобы показать или убрать", "Click to show or hide", ja: "クリックで表示 / 非表示", pt: "Clique para mostrar ou ocultar", zh: "点击显示或隐藏", es: "Haz clic para mostrar u ocultar", de: "Klicken zum Ein- oder Ausblenden", fr: "Cliquez pour afficher ou masquer", tr: "Göstermek veya gizlemek için tıklayın", tw: "按一下以顯示或隱藏", uk: "Натисніть, щоб показати або сховати", ar: "انقر للإظهار أو الإخفاء", pl: "Kliknij, aby pokazać lub ukryć").to_string());
     let mut b: RECT = zeroed();
     GetWindowRect(hwnd, &mut b);
     fly::menu(if vert() { (b.top + b.bottom) / 2 } else { (b.left + b.right) / 2 }, Some(head), items, move |i| {
-        if let Some((key, _)) = all.get(i) {
-            let new = customize(&kept_file(), monitor, &keys, key);
-            let _ = winrust_common::user_fs::write(tray_file(), &new);
+        if let Some((key, _, shown)) = all.get(i) {
+            let new = customize(&kept_file(), monitor, &keys, key, *shown);
+            let _ = winrust_common::user_fs::write(tray_file(), durable_monitors(&new));
             KEPT.set(Some(new));
             invalidate();
         }
