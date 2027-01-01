@@ -159,8 +159,12 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             win_event_relevant(ev, known, top, visible, tool_only, uncombine())
         }
     };
-    if relevant && !WIN_DIRTY.replace(true) {
-        SetTimer(bar, 8, 30, None);
+    if relevant { queue_button_refresh(bar); }
+}
+
+pub(crate) unsafe fn queue_button_refresh(bar: HWND) {
+    if !bar.is_null() && !WIN_DIRTY.replace(true) && SetTimer(bar, 8, 30, None) == 0 {
+        WIN_DIRTY.set(false);
     }
 }
 
@@ -173,6 +177,12 @@ fn hash_windows(wins: &[HWND], mut iconic: impl FnMut(HWND) -> i32, h: &mut impl
     }
 }
 
+fn hash_button(b: &Btn, iconic: impl FnMut(HWND) -> i32, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    (b.pin, b.icon as usize, &b.title, b.mon).hash(h);
+    hash_windows(&b.wins, iconic, h);
+}
+
 /// Hash of the window buttons, tray icons and system status.
 pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
@@ -180,8 +190,7 @@ pub(super) unsafe fn view_sig() -> u64 {
     crate::devbat::list().hash(&mut h);
     BTNS.with_borrow(|buttons| {
         for b in buttons {
-            (b.pin, b.icon as usize, &b.title).hash(&mut h);
-            hash_windows(&b.wins, |w| IsIconic(w), &mut h);
+            hash_button(b, |w| IsIconic(w), &mut h);
         }
     });
     let p = pal();
@@ -229,6 +238,21 @@ mod tests {
             assert_eq!(calls, n);
             assert_eq!(actual.finish(), expected.finish());
         }
+    }
+
+    #[test]
+    fn button_signature_includes_monitor_membership() {
+        let mut b = Btn { pin: None, wins: vec![1usize as HWND], icon: null_mut(), mon: 0, title: String::new() };
+        let sig = |b: &Btn| {
+            let mut h = DefaultHasher::new();
+            hash_button(b, |_| 0, &mut h);
+            h.finish()
+        };
+        let before = sig(&b);
+        b.mon = -2;
+        assert!(should_repaint(sig(&b), before));
+        b.mon = 0;
+        assert!(!should_repaint(sig(&b), before));
     }
 
     #[test]

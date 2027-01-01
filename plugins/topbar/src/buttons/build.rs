@@ -196,10 +196,9 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
         // can end up at the other monitor's edge, which made the secondary bar think it had no windows (pins only).
         let main = unsafe { mon_id(crate::barmon::hmon()) };
         // a display without a taskbar has no bar to show its windows: they go on the primary one
-        let of = |w: HWND| match unsafe { mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)) } {
-            m if m == main || second::has_bar(m) => m,
-            _ => main,
-        };
+        let bars = second::bars();
+        let of = |w: HWND| assigned_monitor(main, unsafe { mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)) },
+            |m| second::bar_on(&bars, m).is_some());
         (btns, primary) = by_monitor(btns, main, of);
     }
     PRIMARY_N.set(primary);
@@ -263,6 +262,45 @@ pub(crate) fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize
     let primary = out.len();
     out.extend(secondary.into_values());
     (out, primary)
+}
+
+fn assigned_monitor(main: isize, monitor: isize, has_bar: impl FnOnce(isize) -> bool) -> isize {
+    if monitor == main || has_bar(monitor) { monitor } else { main }
+}
+
+fn membership_changed(btns: &[Btn], of: impl Fn(HWND) -> isize) -> bool {
+    btns.iter().any(|b| b.wins.iter().any(|&w| of(w) != b.mon))
+}
+
+pub(crate) unsafe fn monitor_groups_stale() -> bool {
+    if opt(Opt::OwnMonitor) == 0 || !second::enabled() { return false; }
+    let bars = second::bars();
+    let main = mon_id(crate::barmon::hmon());
+    let of = |w: HWND| {
+        let m = assigned_monitor(main, mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)),
+            |m| second::bar_on(&bars, m).is_some());
+        if m == main { 0 } else { m }
+    };
+    BTNS.with_borrow(|btns| membership_changed(btns, of))
+}
+
+#[cfg(test)]
+#[test]
+fn moving_one_window_changes_membership_without_changing_group_order() {
+    let a = 1usize as HWND;
+    let b = 2usize as HWND;
+    let buttons = [
+        Btn { pin: None, wins: vec![a], icon: null_mut(), mon: 0, title: String::new() },
+        Btn { pin: Some(0), wins: vec![], icon: null_mut(), mon: 0, title: String::new() },
+        Btn { pin: None, wins: vec![b], icon: null_mut(), mon: -2, title: String::new() },
+    ];
+    assert!(!membership_changed(&buttons, |w| if w == a { 0 } else { -2 }));
+    assert!(membership_changed(&buttons, |w| if w == a { 0 } else { 3 }));
+    assert!(membership_changed(&buttons, |_| -2));
+    assert!(!membership_changed(&buttons[1..2], |_| 3));
+    assert_eq!(assigned_monitor(1, 1, |_| false), 1);
+    assert_eq!(assigned_monitor(1, -2, |_| true), -2);
+    assert_eq!(assigned_monitor(1, 3, |_| false), 1);
 }
 
 /// How many of BTNS the primary bar shows.

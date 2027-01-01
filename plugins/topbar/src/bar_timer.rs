@@ -278,8 +278,11 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
                 invalidate_widgets(BAR.load(Relaxed) as HWND); // this tick may run on another window
                 second::invalidate_widgets();
             }
-            if TICK.get().is_multiple_of(30) {
-                refresh_windows(); // safety net for a window event the hook did not report
+            let periodic = TICK.get().is_multiple_of(30);
+            if periodic || (wp == 1 && crate::buttons::monitor_groups_stale()) {
+                refresh_windows();
+            }
+            if periodic {
                 i18n::shortcuts::reload(); // a safety net for a missed broadcast, kept off the hook thread
                 quiet::reload(); // the same
             }

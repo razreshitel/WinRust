@@ -29,6 +29,9 @@ pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Access
     }
     snapview::stop(); // the preview goes before the snap
     tiler::released();
+    if opt(Opt::OwnMonitor) != 0 && second::enabled() && BTNS.with_borrow(|buttons| buttons.iter().any(|b| b.wins.contains(&w))) {
+        crate::events::queue_button_refresh(BAR.load(Relaxed) as HWND);
+    }
     if tiler::owns(w) && IsZoomed(w) == 0 {
         let r = frame(w);
         tiler::dropped(w, DRAG_SIZE.get() == (r.right - r.left, r.bottom - r.top));
