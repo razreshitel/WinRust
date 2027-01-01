@@ -191,7 +191,9 @@ fn remove_copied(root: &Path, dst: &Path, under: &Under, entries: &[Entry], left
 #[cfg(test)]
 pub(super) fn finish_move_with(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p: &Progress, wait: impl FnMut() -> bool) -> Result<Copied, MoveError> {
     let owned: Vec<_> = entries.iter().map(|(src, _, _)| {
-        let path = tops.iter().find_map(|(root, dst)| src.strip_prefix(root).ok().map(|relative| dst.join(relative)));
+        let path = tops.iter().find_map(|(root, dst)| src.strip_prefix(root).ok().map(|relative| {
+            if relative.as_os_str().is_empty() { dst.clone() } else { dst.join(relative) }
+        }));
         Mutex::new(path.and_then(|path| crate::desk::rename_entry(&path).map(|(_, id)| id)))
     }).collect();
     finish_move_with_owned(tops, entries, p, wait, &owned)
