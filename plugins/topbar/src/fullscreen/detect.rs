@@ -110,6 +110,10 @@ pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
     let fg_rect = (GetMonitorInfoW(fg_mon, &mut fmi) != 0).then_some([fmi.rcMonitor.left, fmi.rcMonitor.top, fmi.rcMonitor.right, fmi.rcMonitor.bottom]);
     let mons = all_monitors(fg_mon);
     let mut found: Vec<[i32; 4]> = now.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
+    #[cfg(feature = "fullscreen-diagnostics")]
+    let direct = found.contains(&crate::barmon::rect());
+    #[cfg(feature = "fullscreen-diagnostics")]
+    let mut held_main = 0isize;
     HELD.with_borrow_mut(|held| {
         if !now.is_empty() && fullscreen_identity_allowed(bar, fg) && !held.contains(&(fg as isize)) {
             held.push(fg as isize);
@@ -125,12 +129,16 @@ pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
                 if keeps_fullscreen(w == fg, desktop, on_fg,
                     w != fg && (desktop || !on_fg) && covered_on_monitor(w, bar, cm)) {
                     reported.push([cm.left, cm.top, cm.right, cm.bottom]);
+                    #[cfg(feature = "fullscreen-diagnostics")]
+                    if [cm.left, cm.top, cm.right, cm.bottom] == crate::barmon::rect() { held_main = h; }
                 }
             }
             found.extend(reported.iter().copied());
             !reported.is_empty()
         });
     });
+    #[cfg(feature = "fullscreen-diagnostics")]
+    super::diagnostics::record_sample(fg, direct, held_main);
     found
 }
 
@@ -165,9 +173,13 @@ unsafe fn fullscreen_identity_allowed(bar: HWND, w: HWND) -> bool {
 
 /// Every monitor the foreground window covers whole (a spanning window covers several, #4317).
 pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
+    #[cfg(feature = "fullscreen-diagnostics")]
+    super::diagnostics::record_reason(1);
     if !fullscreen_identity_allowed(bar, fg) { return Vec::new(); }
     if let Some(hold) = minimized_fullscreen_result(IsIconic(fg) != 0, fg as isize == FS_WND.get()) {
         // Not the parked monitor.
+        #[cfg(feature = "fullscreen-diagnostics")]
+        super::diagnostics::record_reason(if hold { 2 } else { 3 });
         return if hold { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
     }
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
@@ -186,7 +198,11 @@ pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
     let style = GetWindowLongW(fg, GWL_STYLE) as u32;
     let zoomed = IsZoomed(fg) != 0;
     let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
-    if is_capture_overlay(exs) { return Vec::new(); }
+    if is_capture_overlay(exs) {
+        #[cfg(feature = "fullscreen-diagnostics")]
+        super::diagnostics::record_reason(4);
+        return Vec::new();
+    }
     let mut quns = 0;
     if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && GetForegroundWindow() == fg && super::exclusive::quns_counts(quns, style, true) {
         let covered = window_covered_monitors(fg, &mons);
@@ -196,6 +212,8 @@ pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
             let covered = with_own_monitor(covered, m);
             FS_WND.set(fg as isize);
             FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
+            #[cfg(feature = "fullscreen-diagnostics")]
+            super::diagnostics::record_reason(5);
             return covered;
         }
     }
@@ -219,8 +237,12 @@ pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
         && (exs & (WS_EX_TOOLWINDOW | WS_EX_LAYERED) != 0
             || !GetWindow(fg, GW_OWNER).is_null() || exs & 0x0020_0000 != 0 || style & WS_CAPTION != WS_CAPTION);
     if capture || qq_shot {
+        #[cfg(feature = "fullscreen-diagnostics")]
+        super::diagnostics::record_reason(6);
         return Vec::new();
     }
+    #[cfg(feature = "fullscreen-diagnostics")]
+    super::diagnostics::record_reason(if fs { 7 } else { 8 });
     if fs {
         FS_WND.set(fg as isize);
         FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());

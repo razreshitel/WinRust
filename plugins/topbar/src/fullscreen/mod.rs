@@ -16,6 +16,8 @@ thread_local! {
 
 mod autohide;
 mod detect;
+#[cfg(feature = "fullscreen-diagnostics")]
+mod diagnostics;
 mod dock;
 mod exclusive;
 mod location;
