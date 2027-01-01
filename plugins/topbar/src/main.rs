@@ -24,6 +24,18 @@ use std::{
 extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, icon_ink, on_accent, pal, rgb, style, ui_face};
+#[cfg(feature = "startup-trace")]
+mod startup_trace;
+#[cfg(feature = "startup-trace")]
+#[macro_export]
+macro_rules! startup_trace {
+    ($($arg:tt)*) => { if $crate::startup_trace::active() { $crate::startup_trace::record(format_args!($($arg)*)); } };
+}
+#[cfg(not(feature = "startup-trace"))]
+#[macro_export]
+macro_rules! startup_trace {
+    ($($arg:tt)*) => {{}};
+}
 mod app_icon; // the app-icon size rule, pure so it can be tested on any host
 mod clip;
 mod rec; // screen recording into an MP4 file
