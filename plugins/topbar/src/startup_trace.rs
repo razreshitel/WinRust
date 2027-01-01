@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fmt::Arguments;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -9,15 +10,89 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, IsWindowVisible};
+use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE};
 
 const WINDOW: Duration = Duration::from_secs(15);
 const MAX_ROWS: usize = 4096;
 static START: OnceLock<Instant> = OnceLock::new();
 static ROWS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-const ACTIVATION_WINDOW: Duration = Duration::from_secs(90);
-const MAX_ACTIVATIONS: usize = 512;
+const ACTIVATION_WINDOW: Duration = Duration::from_secs(180);
+const MAX_ACTIVATIONS: usize = 2048;
+const MAX_FULLSCREEN: usize = 2048;
 static ACTIVATIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FULLSCREEN_ROWS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[derive(Debug, PartialEq, Eq)]
+struct FsSample {
+    fg: usize,
+    pid: u32,
+    class: String,
+    style: u32,
+    exstyle: u32,
+    iconic: bool,
+    fg_rect: [i32; 4],
+    fg_monitor: [i32; 4],
+    fg_work: [i32; 4],
+    bar_monitor: [i32; 4],
+    bar_work: [i32; 4],
+    bar_rect: [i32; 4],
+    quns: Option<i32>,
+    exclusive: bool,
+    old_fs: bool,
+    raw_fs: bool,
+    settled_fs: bool,
+    hide_fs: bool,
+    secondary_fs: bool,
+    old_desk: bool,
+    hide_desk: bool,
+    auto_hide: bool,
+    over_edge: bool,
+    bar_visible: bool,
+}
+
+thread_local! { static LAST_FS: RefCell<Option<FsSample>> = const { RefCell::new(None) }; }
+
+fn rect_array(r: RECT) -> [i32; 4] { [r.left, r.top, r.right, r.bottom] }
+
+unsafe fn monitor_rects(w: HWND) -> ([i32; 4], [i32; 4]) {
+    let mut m: MONITORINFO = std::mem::zeroed();
+    m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if w.is_null() || GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m) == 0 { return ([0; 4], [0; 4]); }
+    (rect_array(m.rcMonitor), rect_array(m.rcWork))
+}
+
+pub(crate) unsafe fn fullscreen_sample(bar: HWND, fg: HWND, raw_fs: bool, settled_fs: bool, hide_fs: bool, secondary_fs: bool, hide_desk: bool, auto_hide: bool, over_edge: bool) {
+    if !activation_active() { return; }
+    let mut name = [0u16; 64];
+    let len = if fg.is_null() { 0 } else { GetClassNameW(fg, name.as_mut_ptr(), name.len() as i32).max(0) as usize };
+    let mut r = RECT::default();
+    let mut b = RECT::default();
+    GetWindowRect(fg, &mut r);
+    GetWindowRect(bar, &mut b);
+    let (fg_monitor, fg_work) = monitor_rects(fg);
+    let (bar_monitor, bar_work) = monitor_rects(bar);
+    let mut quns = 0;
+    let valid_quns = SHQueryUserNotificationState(&mut quns) >= 0;
+    let sample = FsSample {
+        fg: fg as usize, pid: crate::pid_of(fg), class: String::from_utf16_lossy(&name[..len]),
+        style: GetWindowLongW(fg, GWL_STYLE) as u32, exstyle: GetWindowLongW(fg, GWL_EXSTYLE) as u32,
+        iconic: IsIconic(fg) != 0, fg_rect: rect_array(r), fg_monitor, fg_work, bar_monitor, bar_work, bar_rect: rect_array(b),
+        quns: valid_quns.then_some(quns), exclusive: crate::cached_exclusive_ownership(),
+        old_fs: crate::FULLSCREEN.load(std::sync::atomic::Ordering::Relaxed), raw_fs, settled_fs, hide_fs, secondary_fs,
+        old_desk: crate::DESK_HIDE.load(std::sync::atomic::Ordering::Relaxed), hide_desk, auto_hide, over_edge,
+        bar_visible: IsWindowVisible(bar) != 0,
+    };
+    LAST_FS.with_borrow_mut(|last| {
+        if last.as_ref() == Some(&sample) { return; }
+        let mut rows = FULLSCREEN_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+        if rows.len() < MAX_FULLSCREEN {
+            let at = START.get().map_or(0, |at| at.elapsed().as_millis());
+            rows.push(format!("{at:06} ms fullscreen decision {sample:?}"));
+        }
+        *last = Some(sample);
+    });
+}
 
 fn write_rows(out: &mut impl Write, rows: &Mutex<Vec<String>>, label: &str) -> io::Result<()> {
     let mut rows = rows.lock().unwrap_or_else(|e| e.into_inner());
@@ -112,6 +187,9 @@ pub(crate) fn begin() {
         std::thread::sleep(wait + Duration::from_secs(1));
         if let Err(e) = write_rows(&mut file, &ACTIVATIONS, "activation") {
             let _ = writeln!(file, "trace activation write failed kind={:?}", e.kind());
+        }
+        if let Err(e) = write_rows(&mut file, &FULLSCREEN_ROWS, "fullscreen") {
+            let _ = writeln!(file, "trace fullscreen write failed kind={:?}", e.kind());
         }
     }).is_err() {
         debug("worker launch failed");
