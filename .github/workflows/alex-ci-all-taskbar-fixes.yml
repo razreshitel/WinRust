@@ -1,0 +1,72 @@
+name: combined taskbar and tray validation
+on:
+  push:
+    branches: [alex/ci-all-taskbar-fixes-38324811]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'razreshitel/WinRust' && github.ref == 'refs/heads/alex/ci-all-taskbar-fixes-38324811'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a84f59d3e005f04d6402e0e3e8dd80369713947d
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact diagnostic revision and normal base
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'a84f59d3e005f04d6402e0e3e8dd80369713947d') { throw 'Unexpected diagnostic revision' }
+          if ((git rev-parse HEAD~5) -ne '3832481135669a80fb497bd2a09701a982cb220c') { throw 'Unexpected normal base' }
+          git checkout --detach 3832481135669a80fb497bd2a09701a982cb220c
+      - name: Check normal topbar
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -p topbar
+      - name: Build normal release
+        shell: pwsh
+        run: cargo build --release --locked -p topbar
+      - name: Save normal binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path ci-artifacts/normal -Force | Out-Null
+          Copy-Item target/release/topbar.exe ci-artifacts/normal/topbar.exe
+          Get-FileHash ci-artifacts/normal/topbar.exe -Algorithm SHA256 | Format-List
+      - name: Switch to exact diagnostic variant
+        shell: pwsh
+        run: |
+          git checkout --detach a84f59d3e005f04d6402e0e3e8dd80369713947d
+          if ((git rev-parse HEAD) -ne 'a84f59d3e005f04d6402e0e3e8dd80369713947d') { throw 'Unexpected diagnostic revision' }
+      - name: Check startup-trace feature
+        shell: pwsh
+        run: |
+          cargo clippy --locked -p topbar --features startup-trace --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p topbar --features startup-trace
+      - name: Build diagnostic release
+        shell: pwsh
+        run: cargo build --release --locked -p topbar --features startup-trace
+      - name: Verify self-test isolation
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target/release/topbar.exe -ArgumentList '--startup-trace-self-test' -WindowStyle Hidden -PassThru -Wait
+          Write-Host "Self-test exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'Self-test failed on Windows runner' }
+          if (Get-Process topbar -ErrorAction SilentlyContinue) { throw 'Self-test left a shell process running' }
+          if (Get-ChildItem -LiteralPath $env:APPDATA -Filter "topbar-startup-selftest-$($p.Id).*") { throw 'Self-test left files' }
+      - name: Save diagnostic binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path ci-artifacts/diagnostic -Force | Out-Null
+          Copy-Item target/release/topbar.exe ci-artifacts/diagnostic/topbar.exe
+          Get-FileHash ci-artifacts/diagnostic/topbar.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: topbar-all-fixes-38324811-windows-x64
+          path: ci-artifacts
+          if-no-files-found: error
+          retention-days: 7
