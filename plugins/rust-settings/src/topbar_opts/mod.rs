@@ -309,13 +309,13 @@ mod tests {
     #[test]
     fn attention_flags_default_off_persist_reset_and_are_exposed() {
         let flags = [(114, "topbar-attention-filter.txt", false), (115, "topbar-attention-toast.txt", false)];
-        let taskbar = sections::rows_for(cards::TopbarView::Taskbar);
+        let position = sections::rows_for(cards::TopbarView::Position);
         let dir = std::env::temp_dir().join(format!("wr_attention_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for &(id, filename, inv) in &flags {
             assert!(FLAGS.contains(&(id, filename, inv)));
             assert_eq!(FLAGS.iter().filter(|x| x.0 == id).count(), 1);
-            assert!(taskbar.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(i)) if usize::from(*i) == id))));
+            assert!(position.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(i)) if usize::from(*i) == id))));
             assert_eq!(read_opt_in(&dir, filename), None);
             write_opt_in(&dir, filename, 1);
             assert_eq!(read_opt_in(&dir, filename), Some(1));
