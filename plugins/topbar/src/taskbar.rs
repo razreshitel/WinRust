@@ -81,6 +81,7 @@ unsafe fn sync_recheck_timer(bar: HWND, now: u64) {
         TimerSync::Cancel => { RECHECK_DUE.set(None); if !bar.is_null() { KillTimer(bar, TASKBAR_REHIDE_TIMER); } }
         TimerSync::Arm { due, delay_ms } if !bar.is_null() => {
             let ok = SetTimer(bar, TASKBAR_REHIDE_TIMER, delay_ms.min(u32::MAX as u64) as u32, Some(on_rehide_timer)) != 0;
+            crate::startup_trace!("arm rehide timer bar={bar:?} delay={delay_ms} due={due} ok={ok}");
             RECHECK_DUE.set(ok.then_some(due));
         }
         TimerSync::Arm { .. } => {}
@@ -104,7 +105,9 @@ unsafe fn startup_peek(t: HWND, now: u64) -> bool {
     let mut w: RECT = zeroed();
     if monitor.is_null() || GetMonitorInfoW(monitor, &mut m) == 0 || GetWindowRect(t, &mut w) == 0 { return false; }
     let r = m.rcMonitor;
-    startup_peek_deferred(now, until, [w.left, w.top, w.right, w.bottom], [r.left, r.top, r.right, r.bottom])
+    let peek = startup_peek_deferred(now, until, [w.left, w.top, w.right, w.bottom], [r.left, r.top, r.right, r.bottom]);
+    crate::startup_trace!("peek hwnd={t:?} pid={} rect=({},{},{},{}) monitor=({},{},{},{}) remaining={} skip={peek}", pid_of(t), w.left, w.top, w.right, w.bottom, r.left, r.top, r.right, r.bottom, until.saturating_sub(now));
+    peek
 }
 
 unsafe fn reconcile_one_taskbar(t: HWND) {
@@ -114,7 +117,10 @@ unsafe fn reconcile_one_taskbar(t: HWND) {
         return;
     }
     ask_state(t, ABS_AUTOHIDE as usize);
-    if IsWindowVisible(t) != 0 { ShowWindow(t, SW_HIDE); }
+    if IsWindowVisible(t) != 0 {
+        let _previous = ShowWindow(t, SW_HIDE);
+        crate::startup_trace!("sync HIDE hwnd={t:?} pid={} previous={_previous} visible_after={}", pid_of(t), IsWindowVisible(t));
+    }
     let hidden = IsWindowVisible(t) == 0;
     REHIDE_SLOTS.with_borrow_mut(|slots| finish_reconcile_slot(slots, t as isize, hidden));
 }
@@ -140,6 +146,7 @@ unsafe fn reconcile_eligible_taskbars(bar: HWND, now: u64, allow_exhausted: bool
 
 unsafe extern "system" fn on_rehide_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     let now = now_ms();
+    crate::startup_trace!("rehide timer hwnd={hwnd:?} due={:?} now={now}", RECHECK_DUE.get());
     match rehide_timer_action(RECHECK_DUE.get(), now, CLOSING.load(Relaxed) || RESTORING.get()) {
         TimerAction::CancelAndSkip => { KillTimer(hwnd, id); RECHECK_DUE.set(None); return; }
         TimerAction::IgnoreStale => return,
@@ -164,6 +171,7 @@ unsafe fn submit_async_rehide(w: HWND, bar: HWND, now: u64) -> Option<bool> {
         RehideDecision::AlreadyHidden => return Some(true),
         RehideDecision::SubmitAsync => {
             let ok = ShowWindowAsync(w, SW_HIDE) != 0;
+            crate::startup_trace!("async HIDE hwnd={w:?} pid={} submitted={ok}", pid_of(w));
             REHIDE_SLOTS.with_borrow_mut(|slots| { record_rehide_result(slots, key, now, ok); });
         }
         other => REHIDE_SLOTS.with_borrow_mut(|slots| note_non_submit_recheck(slots, key, now, other)),
@@ -181,6 +189,7 @@ pub(super) unsafe fn on_taskbar_shown(w: HWND, bar: HWND) -> bool {
     if !is_replaced_taskbar_class(&String::from_utf16_lossy(&cls[..n])) || !ours_to_hide().contains(&w) { return false; }
     sync_cache_identity();
     let now = now_ms();
+    crate::startup_trace!("native SHOW event hwnd={w:?} pid={} visible={}", pid_of(w), IsWindowVisible(w));
     if startup_peek(w, now) {
         REHIDE_SLOTS.with_borrow_mut(|slots| watch_startup_peek(slots, w as isize, now, STARTUP_PEEK_UNTIL.get()));
         sync_recheck_timer(bar, now);
@@ -192,7 +201,8 @@ pub(super) unsafe fn on_taskbar_shown(w: HWND, bar: HWND) -> bool {
 pub(super) unsafe fn set_state(hwnd: HWND, state: usize) {
     let mut ab: APPBARDATA = zeroed();
     ab.cbSize = size_of::<APPBARDATA>() as u32; ab.hWnd = hwnd; ab.lParam = state as isize;
-    SHAppBarMessage(ABM_SETSTATE, &mut ab);
+    let _result = SHAppBarMessage(ABM_SETSTATE, &mut ab);
+    crate::startup_trace!("ABM_SETSTATE hwnd={hwnd:?} value={state} result={_result}");
 }
 /// The mode bits of a taskbar state: always on top and auto-hide. Explorer may answer with other bits set as well.
 pub(crate) fn mode_bits(state: usize) -> usize { state & (ABS_ALWAYSONTOP as usize | ABS_AUTOHIDE as usize) }
@@ -211,6 +221,7 @@ unsafe fn taskbar_state(hwnd: HWND) -> usize {
 unsafe fn ask_state(hwnd: HWND, want: usize) {
     let cur = taskbar_state(hwnd);
     let asked = ASKED.with_borrow(|m| m.get(&(hwnd as isize)).copied());
+    crate::startup_trace!("ABM_GETSTATE hwnd={hwnd:?} pid={} current={cur} desired={want} last_request={asked:?}", pid_of(hwnd));
     if let Some(s) = state_to_set(cur, want, asked) {
         ASKED.with_borrow_mut(|m| { m.insert(hwnd as isize, s); }); set_state(hwnd, s);
     } else if mode_bits(cur) == mode_bits(want) {
@@ -232,7 +243,8 @@ pub(super) unsafe fn give_back(hwnd: HWND, state: usize) {
     {
         let _guard = RestoreGuard::enter();
         ask_state(hwnd, state);
-        ShowWindow(hwnd, SW_SHOWNA);
+        let _previous = ShowWindow(hwnd, SW_SHOWNA);
+        crate::startup_trace!("give back SHOW hwnd={hwnd:?} pid={} previous={_previous}", pid_of(hwnd));
     }
     sync_recheck_timer(BAR.load(Relaxed) as HWND, now_ms());
 }

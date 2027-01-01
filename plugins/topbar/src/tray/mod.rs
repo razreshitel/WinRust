@@ -198,6 +198,7 @@ pub(crate) unsafe fn sync_host() {
     let raise = host_needs_raise(EXPLORER_UP.load(Relaxed), FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()) == host);
     let moved = rect_changed(HOST_RECT.get(), bar_rc);
     if raise || moved {
+        crate::startup_trace!("tray host position hwnd={host:?} raise={raise} moved={moved} rect={bar_rc:?}");
         let zflags = if raise { SWP_NOACTIVATE } else { SWP_NOZORDER | SWP_NOACTIVATE };
         SetWindowPos(host, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, zflags);
         HOST_RECT.set(Some(bar_rc));
@@ -280,6 +281,7 @@ pub(crate) unsafe fn announce() {
     let msg = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
     if msg == 0 { return; }
     let all = HOST.get().is_null() || TAPPS.with_borrow(|t| t.is_empty());
+    crate::startup_trace!("announce TaskbarCreated broadcast={all}");
     if all {
         PostMessageW(HWND_BROADCAST, msg, 0, 0); // handing back to Explorer, or starting fresh
     } else {

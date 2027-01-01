@@ -194,6 +194,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             bar_input::on_input(hwnd, msg, wp, lp);
         }
         CALLBACK => {
+            crate::startup_trace!("AppBar callback hwnd={hwnd:?} type={wp}");
             if wp == ABN_FULLSCREENAPP as usize {
                 fs_update(hwnd);
             } else if wp == ABN_POSCHANGED as usize && (placement::explorer_appbar::manages_hwnd(hwnd) || work_area_drifted()) && may_fix_drift() {
@@ -240,6 +241,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             SetTimer(hwnd, 43, 700, None);
         }
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
+            crate::startup_trace!("received WM_SETTINGCHANGE work area hwnd={hwnd:?}");
             hide_taskbar_if_shown();
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
         }

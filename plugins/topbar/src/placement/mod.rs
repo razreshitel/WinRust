@@ -48,7 +48,8 @@ fn work_notice(f: impl FnOnce(&mut WorkNotice) -> bool) -> bool {
 }
 
 fn broadcast_work_notice() {
-    unsafe { PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0); }
+    let _notice = unsafe { PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0) };
+    crate::startup_trace!("broadcast WM_SETTINGCHANGE work area notice={_notice}");
 }
 
 struct StartupWorkBatch(bool);
@@ -159,11 +160,15 @@ pub(super) unsafe fn place(hwnd: HWND) {
 unsafe fn legacy_appbar(hwnd: HWND, mon: [i32; 4], edge: workarea::Edge, strip: i32) -> [i32; 4] {
     let r = explorer_appbar::edge_rect(mon, edge, strip);
     let mut ab = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, uEdge: explorer_appbar::edge_code(edge), rc: RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] }, ..zeroed() };
-    SHAppBarMessage(ABM_QUERYPOS, &mut ab);
+    let _result = SHAppBarMessage(ABM_QUERYPOS, &mut ab);
+    crate::startup_trace!("legacy ABM_QUERYPOS hwnd={hwnd:?} desired={r:?} reply=({},{},{},{}) result={_result}", ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom);
     let c = explorer_appbar::clamp_queried_rect(mon, edge, strip, [ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom]);
     ab.rc = RECT { left: c[0], top: c[1], right: c[2], bottom: c[3] };
     let ab_key = (ab.uEdge, c[0], c[1], c[2], c[3]);
-    if LAST_APPBAR.replace(ab_key) != ab_key { SHAppBarMessage(ABM_SETPOS, &mut ab); }
+    if LAST_APPBAR.replace(ab_key) != ab_key {
+        let _result = SHAppBarMessage(ABM_SETPOS, &mut ab);
+        crate::startup_trace!("legacy ABM_SETPOS hwnd={hwnd:?} desired={c:?} result={_result}");
+    }
     explorer_appbar::work_excluding_bar(mon, edge, c)
 }
 
@@ -231,8 +236,10 @@ pub(super) unsafe fn set_work_area(mut want: RECT) {
     let changed = (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom);
     if changed {
         // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and post the notice instead
-        SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut want as *mut _ as *mut _, 0);
-        if work_notice(WorkNotice::changed) { broadcast_work_notice(); }
+        let _result = SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut want as *mut _ as *mut _, 0);
+        let immediate = work_notice(WorkNotice::changed);
+        crate::startup_trace!("SPI_SETWORKAREA monitor={mon:?} old=({},{},{},{}) desired=({},{},{},{}) result={_result} notice_immediate={immediate}", cur.left, cur.top, cur.right, cur.bottom, want.left, want.top, want.right, want.bottom);
+        if immediate { broadcast_work_notice(); }
     }
     // the desktop icon list too: with the bar on the top edge Explorer only keeps new icons (a file saved to the
     // Desktop) inside the work area when it knows it, otherwise they land behind the bar
@@ -253,6 +260,7 @@ fn cached_work((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<RECT>
 /// carve out its hidden taskbar edge again).
 pub(super) unsafe fn fix_work_area_drift(hwnd: HWND) {
     let _batch = StartupWorkBatch::new();
+    crate::startup_trace!("repair work area hwnd={hwnd:?}");
     if BAR_SCREEN.get() != barmon::rect() {
         place(hwnd);
         return;
@@ -312,6 +320,7 @@ pub(super) fn drift_gate((last, n): (u64, u32), now: u64) -> ((u64, u32), bool) 
 
 pub(super) unsafe fn may_fix_drift() -> bool {
     let (next, ok) = drift_gate(DRIFT_GATE.get(), now_ms());
+    crate::startup_trace!("drift gate before={:?} after={next:?} allowed={ok}", DRIFT_GATE.get());
     DRIFT_GATE.set(next);
     ok
 }

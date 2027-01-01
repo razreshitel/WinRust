@@ -168,7 +168,7 @@ impl Drop for SharedAppBar {
     fn drop(&mut self) { unsafe { (self.free)(self.handle, self.owner_pid); } }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SendOutcome { Ok, Failed, TimedOut }
 
 unsafe fn send_raw(tray: HWND, hwnd: HWND, buf: &[u8]) -> SendOutcome {
@@ -186,15 +186,23 @@ unsafe fn send_raw(tray: HWND, hwnd: HWND, buf: &[u8]) -> SendOutcome {
 
 unsafe fn send_simple(tray: HWND, hwnd: HWND, callback: u32, message: u32) -> bool {
     let buf = pack_appbar_msg(hwnd as usize as u32, callback, 0, [0; 4], message, 0, std::process::id());
-    send_raw(tray, hwnd, &buf) == SendOutcome::Ok
+    let outcome = send_raw(tray, hwnd, &buf);
+    crate::startup_trace!("direct AppBar message={message} hwnd={hwnd:?} tray={tray:?} outcome={outcome:?}");
+    outcome == SendOutcome::Ok
 }
 
 unsafe fn send_with_shared(tray: HWND, hwnd: HWND, callback: u32, edge: u32, rc: [i32; 4], message: u32) -> Option<[i32; 4]> {
     let init = pack_appbar_msg(hwnd as usize as u32, callback, edge, rc, message, 0, 0);
     let shared = SharedAppBar::new(&init[..APPBAR_DATA_V2_SIZE as usize], pid_of(tray))?;
     let buf = pack_appbar_msg(hwnd as usize as u32, callback, edge, rc, message, shared.handle as usize, shared.owner_pid);
-    match send_raw(tray, hwnd, &buf) {
-        SendOutcome::Ok => shared.read_rc(),
+    let outcome = send_raw(tray, hwnd, &buf);
+    crate::startup_trace!("direct AppBar message={message} hwnd={hwnd:?} tray={tray:?} desired={rc:?} outcome={outcome:?}");
+    match outcome {
+        SendOutcome::Ok => {
+            let reply = shared.read_rc();
+            crate::startup_trace!("direct AppBar reply={reply:?}");
+            reply
+        },
         // Explorer may still be reading or writing the shared handle after a timeout; avoid freeing it underneath.
         SendOutcome::TimedOut => { std::mem::forget(shared); None }
         SendOutcome::Failed => None,
