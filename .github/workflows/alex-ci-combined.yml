@@ -15,13 +15,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 70177240a5261546d2dd8c8a8f73a8c26dc4bf39
+          ref: 7e616a0243a6ce76683fb12f2349c1e612e0e9da
           persist-credentials: false
           fetch-depth: 0
       - name: Confirm exact feature revision
         shell: pwsh
         run: |
-          if ((git rev-parse HEAD) -ne '70177240a5261546d2dd8c8a8f73a8c26dc4bf39') { throw 'Unexpected source revision' }
+          if ((git rev-parse HEAD) -ne '7e616a0243a6ce76683fb12f2349c1e612e0e9da') { throw 'Unexpected source revision' }
       - name: Check translations and ADR
         shell: pwsh
         run: |
@@ -60,7 +60,7 @@ jobs:
           Get-FileHash target/release/topbar.exe,target/release/rust-settings.exe,plugins/rust-search/target/release/rs-launcher.exe -Algorithm SHA256 | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: combined-70177240-windows-x64
+          name: combined-7e616a02-windows-x64
           path: |
             target/release/topbar.exe
             target/release/rust-settings.exe
