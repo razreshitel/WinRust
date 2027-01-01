@@ -14,6 +14,7 @@ pub(crate) use winrust_common::style::caelestia_ini::setting;
 mod bar;
 mod frosted;
 mod icons;
+mod focus;
 mod logo;
 mod scope;
 mod side_clock;
@@ -34,6 +35,7 @@ thread_local! {
 }
 
 pub(crate) use bar::paint;
+pub(crate) use focus::{active_button, app_emphasis};
 pub(crate) use vertical::side_button_bg;
 pub(crate) use icons::{
     CHARGING, SAVER, app_mark, app_pill, battery_color, battery_level, battery_moves, bolt, clear_exe_icons, fill, icon_of, mark_colors, set_mark_color,

@@ -99,19 +99,17 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let bw = l.btn_width(i as i32);
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let labeled = show_labels() && i > 0 && !b.wins.is_empty() && bw > l.bw + sc(16);
-            let act = b.wins.contains(&fg);
+            let act = active_button(&b.wins, fg, false);
             let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
-            let (th, ta, tp) = (if lifted { 1.0 } else { hv(i as i32, hot == i as i32) }, hv(2000 + i as i32, act), press_t(i as i32));
+            let (th, fade, tp) = (if lifted { 1.0 } else { hv(i as i32, hot == i as i32) }, hv(2000 + i as i32, act), press_t(i as i32));
+            let (ta, att) = app_emphasis(act, att, fade);
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
-                fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), rad);
+                fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), if act || i == 0 { pal().accent } else { pal().hover }, 0.5 * tp), rad);
             } else if labeled || win98 || (win7_aero() && !b.wins.is_empty()) {
                 // 98 buttons are always raised; 7 puts a glass tile under every running app
                 let base = if win98 { pal().bg } else { mix(pal().bg, pal().text, 0.05) };
                 fill(dc, r, base, rad);
-            }
-            if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
@@ -129,7 +127,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 let ix = x + pl;
                 task_icon(dc, ic, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                let tc = if act { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
                 text(dc, &b.title, RECT { left: ix + isz + gl, top, right: x + bw - pl, bottom: bot - sc(2) }, tc, DT_LEFT);
                 let pw = sc(8) + (sc(16) as f32 * ta) as i32;
                 let py = bot - mark_gap;

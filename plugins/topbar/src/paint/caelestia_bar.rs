@@ -48,14 +48,12 @@ pub(super) unsafe fn paint_bar(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let y = l.btn_pos(i as i32);
             let r = cell(y, l.bw);
             let mid = y + l.bw / 2;
-            let act = b.wins.contains(&fg);
+            let act = active_button(&b.wins, fg, false);
             let att = !act && flash_phase() && flashing_in(&b.wins); // flashing: blinks until it is activated (#129)
-            let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
+            let (th, fade, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
+            let (ta, att) = app_emphasis(act, att, fade);
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pill, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), round);
-            }
-            if att {
-                fill(dc, r, mix(pill, pal().accent, 0.4), round);
+                fill(dc, r, mix(mix(mix(pill, pal().hover, th), active_bg, ta), if act || i == 0 { pal().accent } else { pal().hover }, 0.5 * tp), round);
             }
             if i == 0 {
                 start_logo(dc, r, th, tp);
@@ -79,7 +77,7 @@ pub(super) unsafe fn paint_bar(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             task_icon(dc, if logo { null_mut() } else { ic }, icx - isz / 2, mid - isz / 2, isz, att && !quiet, if quiet { &[] } else { &b.wins });
             if titles && !b.wins.is_empty() {
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                let tc = if act { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
                 SelectObject(dc, f_txt);
                 text(dc, &b.title, RECT { left: lft + pl + full + gl, right: rgt - pl, ..r }, tc, DT_LEFT);
             }

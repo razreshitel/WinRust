@@ -89,18 +89,22 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4], alpha: u
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
             let labeled = crate::bar_labels() && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
-            let act = !away && b.wins.contains(&fg);
+            let act = crate::paint::active_button(&b.wins, fg, away);
             let att = !act && flash_phase() && flashing_in(&b.wins);
-            if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
-            } else if act {
+            let (ta, att) = crate::paint::app_emphasis(act, att, 1.0);
+            if ta > 0.0 {
                 fill(dc, r, mix(pal().active, pal().accent, 0.12), rad);
             } else {
                 let rest = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
                 if rest != pal().bg {
                     fill(dc, r, rest, rad);
                 }
-                glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
+                if i == 0 {
+                    glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
+                } else {
+                    let (th, tp) = (hv(i as i32, hot == i as i32), press_t(i as i32));
+                    if th > 0.01 || tp > 0.0 { fill(dc, r, mix(rest, pal().hover, th.max(0.5 * tp)), rad); }
+                }
             }
             if i == 0 {
                 crate::paint::start_logo(dc, r, hv(0, hot == 0), 0.0);
@@ -118,7 +122,7 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4], alpha: u
                 let ix = x + pl;
                 task_icon(dc, ic, ix, mid - isz / 2 - sc(1), isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                let tc = if act { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
                 text(dc, &b.title, RECT { left: ix + isz + gl, top, right: x + bw - pl, bottom: bot - sc(2) }, tc, DT_LEFT);
                 let pw = if act { sc(24) } else { sc(8) };
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };

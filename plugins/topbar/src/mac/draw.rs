@@ -75,7 +75,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 break;
             }
             let cx = x as f32 + l.bw as f32 / 2.0;
-            let act = b.wins.contains(&fg);
+            let act = crate::paint::active_button(&b.wins, fg, false);
             let tp = press_t(k);
             let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
             let att = !act && flash_phase() && flashing_in(&b.wins);

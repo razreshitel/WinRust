@@ -187,18 +187,22 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
             let r = RECT { left: lft, top: y, right: rgt, bottom: y + bh };
             let mid = y + bh / 2;
             let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
-            let act = !away && b.wins.contains(&fg);
+            let act = crate::paint::active_button(&b.wins, fg, away);
             let att = !act && flash_phase() && flashing_in(&b.wins);
-            if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), rad);
-            } else if act {
+            let (ta, att) = crate::paint::app_emphasis(act, att, 1.0);
+            if ta > 0.0 {
                 fill(dc, r, mix(pal().active, pal().accent, 0.12), rad);
             } else {
                 let rest = crate::paint::side_button_bg(titles && i != 0 && !away && !b.wins.is_empty());
                 if rest != pal().bg {
                     fill(dc, r, rest, rad);
                 }
-                glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
+                if i == 0 {
+                    glow(dc, i as i32, hot == i as i32, r, rest, pal().hover, rad);
+                } else {
+                    let (th, tp) = (hv(i as i32, hot == i as i32), press_t(i as i32));
+                    if th > 0.01 || tp > 0.0 { fill(dc, r, mix(rest, pal().hover, th.max(0.5 * tp)), rad); }
+                }
             }
             if i == 0 {
                 crate::paint::start_logo(dc, r, hv(0, hot == 0), 0.0);
@@ -218,7 +222,7 @@ pub(super) unsafe fn paint_vert(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4]
                 task_icon(dc, ic, lft + pl, mid - full / 2, full, att, &b.wins);
                 if !away && !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                    let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                    let tc = if act { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
                     SelectObject(dc, f_txt);
                     text(dc, &b.title, RECT { left: lft + pl + full + gl, right: rgt - pl, ..r }, tc, DT_LEFT);
                 }
