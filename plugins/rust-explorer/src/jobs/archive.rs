@@ -160,7 +160,6 @@ pub fn take_out(h: isize, archive: PathBuf, names: Vec<String>, out: PathBuf, op
     spawn(h, what, move |p| {
         p.set_current(&archive);
         let r = crate::zipx::extract_some_with(&archive, &names, &out, |t| _ = p.total_bytes.fetch_add(t, Relaxed), |n| { p.bytes.fetch_add(n, Relaxed); p.wait() });
-        if r.is_err() { let _ = fs::remove_dir_all(&out); } // made just now, for this
         if p.cancelled() { return Ok(JobProduct::None); }
         r.map_err(|e| format!("{}: {e}", archive.display()))?;
         Ok(JobProduct::Taken(crate::taken_out(&out, &names), open))
@@ -191,21 +190,25 @@ fn extract_with(archive: &Path, out: &Path, p: &Progress) -> Result<(), String> 
     if is7z {
         // the library's own path lets a drive letter inside a name ("a/D:/x") leave the folder: take ours, as for ZIP
         let mut made = crate::zipx::Made::default();
-        made.add(out);
+        let root = made.create_dirs(out, out).map_err(|e| e.to_string())?;
         let zone = crate::zipx::mark::of(archive);
         let r = sevenz_rust2::decompress_file_with_extract_fn(archive, out, |entry, data, _| {
             if !p.wait() { return Ok(false); }
             let Some(path) = crate::zipx::safe_path(out, entry.name()).map_err(|e| sevenz_rust2::Error::Other(e.into()))? else { return Ok(true) };
-            let path = if entry.is_directory() { path } else { crate::zipx::unused(path) };
-            made.add(&path);
-            let r = sevenz_rust2::default_entry_extract_fn(entry, &mut Stoppable(data, p), &path);
-            // after an error too: what was written stays. Marking changes the time, so it is put back.
-            if let (Some(m), false) = (&zone, entry.is_directory()) && let Ok(time) = fs::metadata(&path).and_then(|f| f.modified()) {
-                crate::zipx::mark::put(&path, m);
-                crate::zipx::set_mtime(&path, time);
+            let error = |e: std::io::Error| sevenz_rust2::Error::Other(e.to_string().into());
+            if entry.is_directory() {
+                let _guards = made.create_dirs(out, &path).map_err(error)?;
+                return Ok(true);
             }
-            r
+            let (path, mut file, _guards) = made.create_file(out, path).map_err(error)?;
+            if let Some(m) = &zone { crate::zipx::mark::put(&path, m); }
+            let r = std::io::copy(&mut Stoppable(data, p), &mut file);
+            use std::os::windows::fs::FileTimesExt;
+            let _ = file.set_times(std::fs::FileTimes::new().set_modified(entry.last_modified_date().into()).set_accessed(entry.access_date().into()).set_created(entry.creation_date().into()));
+            r.map_err(error)?;
+            Ok(true)
         });
+        drop(root);
         if p.cancelled() { made.remove(); return Err("cancelled".into()); }
         return r.map_err(|e| e.to_string());
     }

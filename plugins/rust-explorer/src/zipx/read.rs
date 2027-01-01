@@ -209,16 +209,14 @@ fn unpack(archive: &Path, out: &Path, names: Option<&[String]>, total: impl FnOn
     let mut f = fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut entries = vec![];
     chosen(&mut f, names, |name, e| entries.push((name, e))).map_err(|e| e.to_string())?;
-    made.add(out);
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let _root = made.create_dirs(out, out).map_err(|e| e.to_string())?;
     total(entries.iter().map(|(_, e)| e.usize).sum());
     let mut dirs = vec![];
     let mark = super::mark::of(archive);
     for (name, e) in entries {
         let Some(path) = safe_path(out, &name)? else { continue };
         if name.ends_with('/') || name.ends_with('\\') {
-            made.add(&path);
-            fs::create_dir_all(&path).map_err(|x| format!("{name}: {x}"))?;
+            let _guards = made.create_dirs(out, &path).map_err(|x| format!("{name}: {x}"))?;
             dirs.push((path, from_dos(e.time)));
             continue;
         }
@@ -232,12 +230,8 @@ fn unpack(archive: &Path, out: &Path, names: Option<&[String]>, total: impl FnOn
         }
         let data = e.offset + 30 + u16_at(&lh, 26) as u64 + u16_at(&lh, 28) as u64;
         f.seek(SeekFrom::Start(data)).map_err(ctx)?;
-        let path = unused(path);
-        made.add(&path);
-        if let Some(d) = path.parent() {
-            fs::create_dir_all(d).map_err(ctx)?;
-        }
-        let mut w = BufWriter::with_capacity(1 << 20, fs::File::create(&path).map_err(ctx)?);
+        let (path, file, _guards) = made.create_file(out, path).map_err(ctx)?;
+        let mut w = BufWriter::with_capacity(1 << 20, file);
         if let Some(m) = &mark { super::mark::put(&path, m); } // before set_modified: it changes the time
         let src = io::BufReader::with_capacity(1 << 16, (&mut f).take(e.csize));
         let (crc, size) = match e.method {
@@ -271,7 +265,7 @@ fn unpack(archive: &Path, out: &Path, names: Option<&[String]>, total: impl FnOn
         }
     }
     for (p, t) in dirs.into_iter().rev().filter_map(|(p, t)| Some((p, t?))) {
-        set_mtime(&p, t); // last and deepest first: writing into a folder changes its time
+        if let Ok(_guards) = Made::guard_dirs(out, &p) { set_mtime(&p, t); }
     }
     Ok(())
 }

@@ -149,7 +149,7 @@ fn plain_name(name: &str) -> String {
 /// Entries that differ only in case, repeat or were renamed to one name must not overwrite each other.
 pub(crate) fn unused(path: std::path::PathBuf) -> std::path::PathBuf {
     match (path.parent(), path.file_name()) {
-        (Some(d), Some(n)) if path.is_file() => crate::jobs::free_name(d, &n.to_string_lossy(), false),
+        (Some(d), Some(n)) if crate::exact::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) => crate::jobs::free_name(d, &n.to_string_lossy(), false),
         _ => path,
     }
 }

@@ -1,22 +1,99 @@
-//! What an extraction created, so that cancelling it takes back only that (#2651): another program may have saved a
-//! file of its own into the new folder meanwhile.
-use std::{fs, path::{Path, PathBuf}};
+//! Track only entries created by extraction.
+use std::{fs, io, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf}};
+use windows_sys::Win32::Foundation::GENERIC_READ;
+use windows_sys::Win32::Storage::FileSystem::*;
+
+type Identity = (u64, [u8; 16]);
+
+fn identity(file: &fs::File) -> Option<Identity> {
+    let mut info = FILE_ID_INFO::default();
+    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle() as _, FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32) } == 0
+        || info.FileId.Identifier == [0; 16] { return None; }
+    Some((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+fn open(path: &Path, access: u32) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new().access_mode(access).share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(crate::exact::exact(path))?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("archive destination contains a reparse point"));
+    }
+    Ok(file)
+}
 
 #[derive(Default)]
-pub struct Made(Vec<PathBuf>);
+pub struct Made(Vec<(PathBuf, PathBuf, Identity)>);
 
 impl Made {
-    /// Call before creating `path`: notes it and every missing folder above it.
-    pub fn add(&mut self, path: &Path) {
-        let mut missing: Vec<PathBuf> = path.ancestors().take_while(|p| !p.as_os_str().is_empty() && !p.exists()).map(Into::into).collect();
-        missing.reverse(); // parents first
-        self.0.extend(missing);
+    fn record(&mut self, root: &Path, path: &Path, file: &fs::File) {
+        if let Some(id) = identity(file) { self.0.push((root.to_owned(), path.to_owned(), id)); }
     }
 
-    /// Deepest first; a folder that holds anything else stays.
+    fn dirs(&mut self, root: &Path, dir: &Path, create: bool) -> io::Result<Vec<fs::File>> {
+        let rel = dir.strip_prefix(root).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let mut path = root.to_owned();
+        let mut guards = Vec::new();
+        for part in std::iter::once(None).chain(rel.components().map(Some)) {
+            if let Some(Component::Normal(n)) = part { path.push(n); }
+            else if part.is_some() { return Err(io::ErrorKind::InvalidInput.into()); }
+            let mut created = false;
+            if create {
+                match crate::exact::create_dir(&path) {
+                    Ok(()) => created = true,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            let file = open(&path, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)?;
+            if !file.metadata()?.is_dir() { return Err(io::Error::other("archive destination is not a directory")); }
+            if created { self.record(root, &path, &file); }
+            guards.push(file);
+        }
+        Ok(guards)
+    }
+
+    pub fn create_dirs(&mut self, root: &Path, dir: &Path) -> io::Result<Vec<fs::File>> {
+        self.dirs(root, dir, true)
+    }
+
+    pub fn create_file(&mut self, root: &Path, path: PathBuf) -> io::Result<(PathBuf, fs::File, Vec<fs::File>)> {
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let guards = self.create_dirs(root, parent)?;
+        loop {
+            let actual = super::unused(path.clone());
+            match crate::exact::File::create_new(&actual) {
+                Ok(file) => {
+                    self.record(root, &actual, &file);
+                    return Ok((actual, file, guards));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && crate::exact::symlink_metadata(&actual).is_ok_and(|m| !m.is_dir()) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    pub fn guard_dirs(root: &Path, dir: &Path) -> io::Result<Vec<fs::File>> {
+        Self::default().dirs(root, dir, false)
+    }
+
+    pub fn read_file(&self, root: &Path, path: &Path) -> io::Result<(fs::File, Vec<fs::File>)> {
+        let guards = Self::guard_dirs(root, path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let file = open(path, GENERIC_READ)?;
+        if !file.metadata()?.is_file() || !self.0.iter().any(|(r, p, id)| r == root && p == path && Some(*id) == identity(&file)) { return Err(io::ErrorKind::InvalidInput.into()); }
+        Ok((file, guards))
+    }
+
     pub fn remove(self) {
-        for p in self.0.into_iter().rev() {
-            let _ = if p.is_dir() { fs::remove_dir(p) } else { fs::remove_file(p) };
+        for (root, path, id) in self.0.into_iter().rev() {
+            let _guards = if path != root {
+                let Ok(guards) = Self::guard_dirs(&root, path.parent().unwrap()) else { continue };
+                guards
+            } else { Vec::new() };
+            // Delete by handle, not name.
+            let Ok(file) = open(&path, FILE_READ_ATTRIBUTES | 0x10000) else { continue };
+            if identity(&file) != Some(id) { continue; }
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+            unsafe { SetFileInformationByHandle(file.as_raw_handle() as _, FileDispositionInfo, (&raw const info).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32); }
         }
     }
 }
@@ -24,20 +101,41 @@ impl Made {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn someone_elses_file_and_its_folder_stay() {
+    fn junctions_and_renamed_ancestors_are_refused() {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::temp_dir().join(format!("rx-made-link-{}", std::process::id()));
+        let out = root.join("out");
+        let outside = root.join("outside");
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let link = out.join("link");
+        assert!(std::process::Command::new("cmd").creation_flags(0x0800_0000).args(["/c", "mklink", "/J"]).arg(&link).arg(&outside).output().unwrap().status.success());
+        let mut made = Made::default();
+        assert!(made.create_file(&out, link.join("escaped")).is_err());
+        assert!(!outside.join("escaped").exists());
+        let guards = made.create_dirs(&out, &out).unwrap();
+        assert!(fs::rename(&out, root.join("renamed")).is_err());
+        drop(guards);
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn cancellation_keeps_replaced_and_foreign_files() {
         let root = std::env::temp_dir().join(format!("rx-made-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
         let out = root.join("batch");
         let mut made = Made::default();
-        for p in [out.join("a.bin"), out.join(r"sub\b.bin")] {
-            made.add(&p);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(&p, "x").unwrap();
+        for path in [out.join("a.bin"), out.join(r"sub\b.bin"), out.join("replaced.bin")] {
+            let (_, file, guards) = made.create_file(&out, path).unwrap();
+            drop((file, guards));
         }
+        fs::rename(out.join("replaced.bin"), out.join("old.bin")).unwrap();
+        fs::write(out.join("replaced.bin"), "replacement").unwrap();
         fs::write(out.join("notes.txt"), "mine").unwrap();
         made.remove();
         assert_eq!(fs::read(out.join("notes.txt")).unwrap(), b"mine");
+        assert_eq!(fs::read(out.join("replaced.bin")).unwrap(), b"replacement");
         assert!(!out.join("a.bin").exists() && !out.join("sub").exists());
         fs::remove_dir_all(root).unwrap();
     }
