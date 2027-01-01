@@ -86,6 +86,8 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
     if id != 0 || child != 0 || w.is_null() {
         return; // only whole windows (not carets, cursors, parts of controls)
     }
+    #[cfg(feature = "startup-trace")]
+    crate::startup_trace::tray_event(w, ev);
     let _win_event_guard = taskbar::WinEventGuard::enter();
     let bar = BAR.load(Relaxed) as HWND;
     if should_try_taskbar_rehide(!bar.is_null(), ev) && taskbar::on_taskbar_shown(w, bar) {
