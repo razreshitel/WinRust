@@ -199,6 +199,13 @@ mod tests {
         assert_eq!(docked_drives(&rows, view, 0), None);
         let visible: Vec<_> = pane_rows(&rows, view, 0).map(|(i, _, _)| i).collect();
         assert!((FIRST_PIN..FIRST_PIN + 11).all(|i| visible.contains(&i)));
+        let network = rows.len() - 3;
+        let expanded = rows.split_off(network);
+        assert_eq!(docked_drives(&rows, view, 0), None);
+        let folded_visible: Vec<_> = pane_rows(&rows, view, 0).filter(|(i, _, _)| (FIRST_PIN..FIRST_PIN + 11).contains(i)).map(|(i, _, _)| i).collect();
+        assert_eq!(folded_visible, (FIRST_PIN..FIRST_PIN + 11).collect::<Vec<_>>());
+        rows.extend(expanded);
+        assert!((FIRST_PIN..FIRST_PIN + 11).all(|i| pane_rows(&rows, view, 0).any(|(j, _, _)| j == i)));
         let scroll = nav_clamp(0, i32::MAX, rows.iter().map(nav_h).sum::<i32>() + sc(16), view);
         assert!(pane_rows(&rows, view, scroll).any(|(_, it, _)| it.path.as_os_str() == MAPDRIVE));
         PIN_COUNT.set(0);
