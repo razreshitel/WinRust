@@ -124,6 +124,10 @@ unsafe fn switch_to(w: HWND, fast: bool) {
     // click behind it, so clicking Helium after another busy window appeared to ignore the click.
     let req_gen = SWITCH_GEN.fetch_add(1, Relaxed) + 1;
     let raw = w as usize;
+    #[cfg(feature = "startup-trace")]
+    if crate::startup_trace::activation_active() {
+        crate::startup_trace::activation(format_args!("switch request epoch={req_gen} hwnd={w:?} pid={pid} fg={:?} fast={fast}", GetForegroundWindow()));
+    }
     if std::thread::Builder::new().name("switch".into()).spawn(move || unsafe { bring_ex(raw as HWND, fast, req_gen) }).is_err() {
         bring_ex(w, fast, 0);
     }
@@ -157,6 +161,8 @@ pub(crate) unsafe fn restore_card(w: HWND) {
 }
 
 unsafe fn bring_ex(w: HWND, fast: bool, epoch: u64) {
+    #[cfg(feature = "startup-trace")]
+    let _trace = crate::startup_trace::activation_active().then(|| SwitchTrace(w, epoch, std::time::Instant::now()));
     let latest = || epoch == 0 || SWITCH_GEN.load(Relaxed) == epoch;
     // queued on the switch thread, the window may have closed or been minimized again before its turn came
     if IsWindow(w) == 0 || !latest() { return; }
@@ -202,6 +208,18 @@ unsafe fn bring_ex(w: HWND, fast: bool, epoch: u64) {
             nudge_repaint(w);
         }
         RestorePlan::Foreground => { if GetForegroundWindow() != w && latest() { ensure_foreground(w, latest); } }
+    }
+}
+
+#[cfg(feature = "startup-trace")]
+struct SwitchTrace(HWND, u64, std::time::Instant);
+
+#[cfg(feature = "startup-trace")]
+impl Drop for SwitchTrace {
+    fn drop(&mut self) {
+        unsafe {
+            crate::startup_trace::activation(format_args!("switch end epoch={} hwnd={:?} fg={:?} elapsed_ms={}", self.1, self.0, GetForegroundWindow(), self.2.elapsed().as_millis()));
+        }
     }
 }
 
