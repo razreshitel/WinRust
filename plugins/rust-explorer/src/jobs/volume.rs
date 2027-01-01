@@ -145,20 +145,37 @@ fn copied_step(high: &mut u64, done: i64) -> u64 {
 /// ~120 MB/s (and a read-a-big-block-then-write-it loop ~140 MB/s) (#1279). From an SSD to a volume on two spinning disks,
 /// with a worker in background mode and another program reading the SSD without a pause, the cached copy of 7.7 GB was at
 /// 2 % or less after 78 s; the unbuffered one was done in 28 to 60 s.
+pub(super) type FileIdentity = (u64, [u8; 16]);
+
+pub(super) fn handle_identity(handle: *mut core::ffi::c_void) -> Option<FileIdentity> {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let mut info = FILE_ID_INFO::default();
+    if unsafe { GetFileInformationByHandleEx(handle, FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32) } == 0
+        || info.FileId.Identifier == [0; 16] { return None; }
+    Some((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+#[cfg(test)]
 pub(super) fn copy_file(src: &Path, dst: &Path, size: u64, unbuffered: bool, p: &Progress) -> std::io::Result<()> {
+    copy_file_owned(src, dst, size, unbuffered, p, &mut None)
+}
+
+pub(super) fn copy_file_owned(src: &Path, dst: &Path, size: u64, unbuffered: bool, p: &Progress, owned: &mut Option<FileIdentity>) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{COPY_FILE_FAIL_IF_EXISTS, COPY_FILE_NO_BUFFERING, CopyFileExW};
     unsafe extern "system" fn cb(_total: i64, done: i64, _st: i64, _sd: i64, _id: u32, _r: u32, _s: *mut core::ffi::c_void, _d: *mut core::ffi::c_void, data: *const core::ffi::c_void) -> u32 {
-        let (prog, last) = unsafe { &mut *(data as *mut (&Progress, u64)) };
+        let (prog, last, id) = unsafe { &mut *(data as *mut (&Progress, u64, Option<FileIdentity>)) };
+        if id.is_none() { *id = handle_identity(_d); }
         prog.bytes.fetch_add(copied_step(last, done), Relaxed);
         // PROGRESS_CANCEL (1) or PROGRESS_CONTINUE (0); while paused the callback holds the copy in place
         if !prog.wait() { 1 } else { 0 }
     }
     let (from, to) = (long_path(src), long_path(dst));
-    let run = |flags: u32, state: &mut (&Progress, u64)| -> std::io::Result<()> {
+    let run = |flags: u32, state: &mut (&Progress, u64, Option<FileIdentity>)| -> std::io::Result<()> {
         let ok = unsafe { CopyFileExW(from.as_ptr(), to.as_ptr(), Some(cb), state as *mut _ as _, std::ptr::null_mut(), flags) } != 0;
         if ok { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     };
-    let mut state: (&Progress, u64) = (p, 0);
+    let mut state: (&Progress, u64, Option<FileIdentity>) = (p, 0, None);
+    *owned = None;
     let raw = unbuffered && size >= BIG;
     let mut result = run(COPY_FILE_FAIL_IF_EXISTS | if raw { COPY_FILE_NO_BUFFERING } else { 0 }, &mut state);
     // Unbuffered CopyFileEx is not supported by every file system or removable reader (exFAT SD cards report an OS
@@ -166,11 +183,12 @@ pub(super) fn copy_file(src: &Path, dst: &Path, size: u64, unbuffered: bool, p: 
     // (ERROR_FILE_EXISTS 80 or ERROR_ALREADY_EXISTS 183): removing it would delete someone else's file.
     if raw && fs::symlink_metadata(dst).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && result.as_ref().is_err_and(|e| !matches!(e.raw_os_error(), Some(80 | 183)) && !e.raw_os_error().is_some_and(in_use::locked) && !p.cancelled()) {
         p.bytes.fetch_sub(state.1, Relaxed); // the first attempt's callback progress is counted again below
-        state = (p, 0);
+        state = (p, 0, None);
         result = run(COPY_FILE_FAIL_IF_EXISTS, &mut state);
     }
     match result {
         Ok(()) => {
+            *owned = state.2;
             p.bytes.fetch_add(size.saturating_sub(state.1), Relaxed); // empty files and anything the callback did not report
             Ok(())
         }

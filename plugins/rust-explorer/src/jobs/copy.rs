@@ -1,5 +1,5 @@
 use super::*;
-use super::volume::{BIG, copy_file, io_threads, long_path, separate_disks};
+use super::volume::{BIG, FileIdentity, copy_file_owned, handle_identity, io_threads, long_path, separate_disks};
 use super::under::Under;
 use super::walk::{Entry, free_name_beside, is_folder_link, path_inside, walk_in_with};
 use crate::exact as fs;
@@ -38,21 +38,34 @@ pub(super) struct CopyError {
 /// Removes the copies a cancelled job made at the destination tops, for good, so when in doubt an item stays: a file
 /// that does not match its source (someone else's, or changed since), a copy whose source is gone, and a folder that
 /// still holds anything.
-fn rollback(tops: &[(PathBuf, PathBuf)], entries: &[Entry]) {
+fn rollback(tops: &[(PathBuf, PathBuf)], entries: &[Entry], owned: &[Mutex<Option<FileIdentity>>]) {
     let under = Under::new(entries, tops.len());
     for (root, dst) in tops {
-        for (src, _, size) in under.of(root).into_iter().map(|i| &entries[i]) {
+        for i in under.of(root) {
+            let (src, _, size) = &entries[i];
             let Ok(relative) = src.strip_prefix(root) else { continue };
             let copy = if relative.as_os_str().is_empty() { dst.to_owned() } else { dst.join(relative) };
-            undo_copy(src, &copy, size.is_none());
+            undo_copy(src, &copy, size.is_none(), *owned[i].lock().unwrap_or_else(|e| e.into_inner()));
         }
     }
 }
 
-fn undo_copy(src: &Path, copy: &Path, dir: bool) {
-    // Check the source last: changed_since_copy calls a missing one unchanged.
+fn undo_copy(src: &Path, copy: &Path, dir: bool, owned: Option<FileIdentity>) {
+    use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let Some(owned) = owned else { return };
+    let Ok(file) = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | 0x10000)
+        .share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(fs::exact(copy)) else { return };
+    if handle_identity(file.as_raw_handle() as _) != Some(owned)
+        || !file.metadata().is_ok_and(|m| m.is_dir() == dir && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0) { return; }
     if (!dir && changed_since_copy(src, copy)) || fs::metadata(src).is_err() { return; }
-    let _ = remove_entry(copy, dir);
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    let handle = file.as_raw_handle() as _;
+    if unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, (&raw const info).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+        let info = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
+        unsafe { SetFileInformationByHandle(handle, FileDispositionInfoEx, (&raw const info).cast(), size_of::<FILE_DISPOSITION_INFO_EX>() as u32); }
+    }
 }
 
 /// Removes the sources of a cross-volume move whose copy phase finished, one top-level item at a time.
@@ -61,8 +74,8 @@ fn undo_copy(src: &Path, copy: &Path, dir: bool) {
 /// boundary. On cancel the items already removed from the source stay moved at the destination (and are returned
 /// as undoable), while the remaining items stay at their source and the copies made for them at the destination are
 /// removed again, so nothing stays duplicated.
-fn finish_move(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p: &Progress) -> Result<Copied, MoveError> {
-    finish_move_with(tops, entries, p, || p.wait())
+fn finish_move(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p: &Progress, owned: &[Mutex<Option<FileIdentity>>]) -> Result<Copied, MoveError> {
+    finish_move_with_owned(tops, entries, p, || p.wait(), owned)
 }
 
 /// `remove_file` / `remove_dir` that also takes read-only items.
@@ -173,14 +186,23 @@ fn remove_copied(root: &Path, dst: &Path, under: &Under, entries: &[Entry], left
     left.len() == before
 }
 
-pub(super) fn finish_move_with(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p: &Progress, mut wait: impl FnMut() -> bool) -> Result<Copied, MoveError> {
+#[cfg(test)]
+pub(super) fn finish_move_with(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p: &Progress, wait: impl FnMut() -> bool) -> Result<Copied, MoveError> {
+    let owned: Vec<_> = entries.iter().map(|(src, _, _)| {
+        let path = tops.iter().find_map(|(root, dst)| src.strip_prefix(root).ok().map(|relative| dst.join(relative)));
+        Mutex::new(path.and_then(|path| crate::desk::rename_entry(&path).map(|(_, id)| id)))
+    }).collect();
+    finish_move_with_owned(tops, entries, p, wait, &owned)
+}
+
+fn finish_move_with_owned(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p: &Progress, mut wait: impl FnMut() -> bool, owned: &[Mutex<Option<FileIdentity>>]) -> Result<Copied, MoveError> {
     let mut left = Vec::new();
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut cancelled = false;
     let under = Under::new(entries, tops.len());
     for (i, (src, dst)) in tops.iter().enumerate() {
         if !wait() {
-            rollback(&tops[i..], entries);
+            rollback(&tops[i..], entries, owned);
             cancelled = true;
             break;
         }
@@ -238,10 +260,10 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
     let tracker = crate::undo::copies::Tracker::default();
     // A planned destination can be taken by another program, even with identical bytes.
     // Only undo successful creates, in reverse walk order so children go first.
-    let created: Vec<_> = entries.iter().map(|_| AtomicBool::new(false)).collect();
+    let created: Vec<_> = entries.iter().map(|_| Mutex::new(None)).collect();
     let cancel_copy = || {
         for ((src, rel, size), made) in entries.iter().zip(&created).rev() {
-            if made.load(Relaxed) { undo_copy(src, &to.join(rel), size.is_none()); }
+            undo_copy(src, &to.join(rel), size.is_none(), *made.lock().unwrap_or_else(|e| e.into_inner()));
         }
         Ok(Copied::Cancelled)
     };
@@ -250,7 +272,7 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
         if size.is_none() {
             let dst = to.join(rel);
             fs::create_dir(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-            created[i].store(true, Relaxed);
+            *created[i].lock().unwrap_or_else(|e| e.into_inner()) = crate::desk::rename_entry(&dst).map(|(_, id)| id);
             if !then_delete { tracker.copied(rel, &dst); }
             mutated.store(true, Relaxed);
         }
@@ -274,9 +296,10 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
                     let dst = to.join(&e.1);
                     // a move stays with the cache: it reads the whole copy back before the source goes
                     let unbuffered = separate_ssds || (!then_delete && e.2.unwrap() >= BIG && separate_disks(&e.0, to));
-                    match p.run_item(&e.0, || copy_file(&e.0, &dst, e.2.unwrap(), unbuffered, p)) {
+                    let mut owned = None;
+                    match p.run_item(&e.0, || copy_file_owned(&e.0, &dst, e.2.unwrap(), unbuffered, p, &mut owned)) {
                         Ok(true) => {
-                            created[i].store(true, Relaxed);
+                            *created[i].lock().unwrap_or_else(|e| e.into_inner()) = owned;
                             mutated.store(true, Relaxed);
                             if !then_delete { tracker.copied(&e.1, &dst); }
                             _ = p.files.fetch_add(1, Relaxed);
@@ -328,7 +351,7 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
                 }
             }
         }
-        return finish_move(&tops, &entries, p);
+        return finish_move(&tops, &entries, p, &created);
     }
     Ok(Copied::Copies(tracker.finish(tops)))
     })();
@@ -352,6 +375,29 @@ mod stream_tests {
         assert!(changed_since_copy(&a, &b));
         std::fs::write(stream(&b), "new").unwrap();
         assert!(!changed_since_copy(&a, &b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    #[test]
+    fn cancellation_keeps_same_name_same_bytes_replacement() {
+        let dir = std::env::temp_dir().join(format!("rx-owned-copy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        std::fs::write(&src, "same").unwrap();
+        let mut owned = None;
+        copy_file_owned(&src, &dst, 4, false, &Progress::new(String::new()), &mut owned).unwrap();
+        assert!(owned.is_some());
+        std::fs::rename(&dst, dir.join("old")).unwrap();
+        std::fs::copy(&src, &dst).unwrap();
+        undo_copy(&src, &dst, false, owned);
+        assert!(dst.exists());
+        undo_copy(&src, &dir.join("old"), false, owned);
+        assert!(!dir.join("old").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
