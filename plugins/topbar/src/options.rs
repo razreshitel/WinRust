@@ -16,11 +16,13 @@ fn read_opt_file(name: &str) -> Option<u32> {
     std::fs::read_to_string(appdata_file(name)).ok().and_then(|s| s.trim().parse().ok())
 }
 
-pub(super) fn read_attention_mode() -> u32 {
-    attention_file_mode(std::fs::read_to_string(appdata_file(OPTS[Opt::Attention as usize].1)))
+pub(super) fn read_attention_mode(previous: Option<u32>) -> u32 {
+    let path = appdata_file(OPTS[Opt::Attention as usize].1);
+    let read = winrust_common::user_fs::run(|| std::fs::read_to_string(&path));
+    attention_file_mode(read, previous)
 }
 
-fn attention_file_mode(read: std::io::Result<String>) -> u32 {
+fn attention_file_mode(read: std::io::Result<String>, previous: Option<u32>) -> u32 {
     use attention::Mode;
     match read {
         Ok(s) => match s.trim_start_matches('\u{feff}').trim().parse::<u32>() {
@@ -29,7 +31,7 @@ fn attention_file_mode(read: std::io::Result<String>) -> u32 {
             Ok(2) => Mode::Off as u32,
             _ => Mode::Off as u32,
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Mode::Steady as u32,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => previous.unwrap_or(Mode::Steady as u32),
         Err(_) => Mode::Off as u32,
     }
 }
@@ -63,7 +65,7 @@ pub(super) fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; OPTS.len()] 
             raw[Opt::IslandSlim as usize],
             raw[Opt::IslandKeepOpen as usize],
         );
-        vals[Opt::Attention as usize] = read_attention_mode();
+        vals[Opt::Attention as usize] = read_attention_mode(None);
         vals.map(Into::into)
     })
 }
@@ -185,7 +187,24 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
     std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
 }
 
+pub(crate) fn set_runtime_file_opt(o: Opt, v: u32) -> bool {
+    let valid = match o { Opt::Attention => v <= 2, Opt::OwnMonitor => v <= 1, _ => false };
+    if !valid { return false; }
+    let f = appdata_file(OPTS[o as usize].1);
+    if winrust_common::user_fs::write_atomic(&f, v.to_string()).is_err() { return false; }
+    opt_vals()[o as usize].store(v, Relaxed);
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() {
+        unsafe {
+            crate::runtime_preferences::publish(bar);
+            if matches!(o, Opt::Attention) { PostMessageW(bar, ATTENTION_CHANGED, 0, 0); }
+        }
+    }
+    true
+}
+
 pub(crate) fn set_opt(o: Opt, v: u32) {
+    if matches!(o, Opt::Attention | Opt::OwnMonitor) { let _ = set_runtime_file_opt(o, v); return; }
     // StartGrid moved into the typed shared Start preferences; keep this old entry point as a compatible writer.
     if matches!(o, Opt::StartGrid) {
         crate::start_prefs::set_grid(v != 0);
@@ -316,14 +335,22 @@ mod tests {
     #[test]
     fn attention_file_preserves_default_and_fails_closed() {
         use std::io::ErrorKind;
-        assert_eq!(attention_file_mode(Err(ErrorKind::NotFound.into())), 0);
+        assert_eq!(attention_file_mode(Err(ErrorKind::NotFound.into()), None), 0);
         for (s, expected) in [("0", 0), ("1", 1), ("2", 2), ("\u{feff}2\r\n", 2), ("", 2), ("invalid", 2), ("3", 2)] {
-            assert_eq!(attention_file_mode(Ok(s.into())), expected);
+            assert_eq!(attention_file_mode(Ok(s.into()), None), expected);
         }
         for kind in [ErrorKind::PermissionDenied, ErrorKind::InvalidData, ErrorKind::Interrupted] {
-            assert_eq!(attention_file_mode(Err(kind.into())), 2);
+            assert_eq!(attention_file_mode(Err(kind.into()), None), 2);
         }
-        assert_eq!([Ok("2".into()), Err(ErrorKind::PermissionDenied.into()), Ok("".into()), Ok("2".into())].map(attention_file_mode), [2; 4]);
+        assert_eq!([Ok("2".into()), Err(ErrorKind::PermissionDenied.into()), Ok("".into()), Ok("2".into())].map(|read| attention_file_mode(read, Some(2))), [2; 4]);
+    }
+
+    #[test]
+    fn explicit_attention_off_survives_missing_reload() {
+        use std::io::ErrorKind;
+        assert_eq!(attention_file_mode(Err(ErrorKind::NotFound.into()), Some(2)), 2);
+        assert_eq!(attention_file_mode(Ok("0".into()), Some(2)), 0);
+        assert_eq!(attention_file_mode(Err(ErrorKind::NotFound.into()), None), 0);
     }
 
     #[test]

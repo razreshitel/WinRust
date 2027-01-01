@@ -99,7 +99,7 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
             t!("Постоянная подсветка", "Steady", ar: "ثابت", ja: "点灯", pt: "Destaque fixo", zh: "持续亮起", es: "Fijo", tw: "持續亮起", uk: "Постійне підсвічування", fr: "Fixe", de: "Dauerhaft", tr: "Sabit", pl: "Stałe").into(),
             t!("Мигание", "Blink", ar: "الوميض", ja: "点滅", pt: "Piscar", zh: "闪烁提醒", es: "Parpadeo", tw: "閃爍提醒", uk: "Блимання", fr: "Clignotant", de: "Blinkend", tr: "Yanıp sönen", pl: "Miganie").into(),
             t!("Выкл.", "Off", ar: "إيقاف", ja: "オフ", pt: "Desativado", zh: "完全关闭", es: "Desactivado", tw: "完全關閉", uk: "Вимк.", fr: "Désactivé", de: "Aus", tr: "Kapalı", pl: "Wył.").into(),
-        ], Some(read_opt("topbar-attention.txt").min(2) as usize)),
+        ], Some(super::runtime_preferences::attention() as usize)),
         11 => (vec![
             t!("Полоска", "Pill", ar: "كبسولة", ja: "ピル", pt: "Pílula", zh: "短条", es: "Cápsula", tw: "短條", uk: "Смужка", fr: "Pastille", de: "Streifen", tr: "Hap", pl: "Pigułka").into(),
             t!("Точка", "Dot", ar: "نقطة", ja: "ドット", pt: "Ponto", zh: "圆点", es: "Punto", tw: "圓點", uk: "Крапка", fr: "Point", de: "Punkt", tr: "Nokta", pl: "Kropka").into(),
@@ -205,7 +205,7 @@ pub(super) fn choose(owner: HWND, id: u8, i: usize) {
         7 => if let Some(&px) = TRAY_ICON_PX.get(i) { write_opt("topbar-tray-icon-px.txt", px, 0); },
         8 => if let Some(&px) = APP_ICON_PX.get(i) { write_opt("topbar-app-icon-px.txt", px, 0); },
         9 => if let Some(&v) = SPACINGS.get(i) { write_opt("topbar-spacing.txt", v, 0); },
-        10 => write_opt("topbar-attention.txt", i.min(2) as u32, 0),
+        10 => super::runtime_preferences::set_attention(i.min(2) as u32),
         11 => write_opt("topbar-indicator-style.txt", i.min(3) as u32, 0),
         12 => if let Some(&v) = TEXT_PCTS.get(i) { write_opt("topbar-font-percent.txt", if v == 100 { 0 } else { v }, 0); },
         13 => write_opt("topbar-widget-cpu.txt", i.min(2) as u32, 0),

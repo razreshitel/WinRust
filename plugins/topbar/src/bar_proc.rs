@@ -85,6 +85,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
     }
     if msg != 0 && msg == OPEN_BAR_SETTINGS_MSG.get() { settings::bar_settings(); return 0; }
     if msg != 0 && msg == RELOAD_OPTS_MSG.get() { reload_bar_opts(hwnd, wp); return 0; }
+    if msg != 0 && msg == PREFERENCE_MSG.get() { return runtime_preferences::apply(hwnd, wp, lp) as LRESULT; }
     if msg != 0 && msg == SETTINGS_ACTION_MSG.get() {
         use i18n::topbar_config::*;
         if lp == 0 && allowed_settings_action(wp) {
@@ -302,7 +303,7 @@ unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     let raw = OPTS.map(|(_, f)| rd(f));
     let mut next = raw.map(|v| v.unwrap_or(0));
     next[Opt::IslandRest as usize] = raw[Opt::IslandRest as usize].or_else(|| raw[Opt::IslandSlim as usize].filter(|&v| v != 0).map(|_| 0)).or_else(|| raw[Opt::IslandKeepOpen as usize].filter(|&v| v != 0).map(|_| 2)).unwrap_or(0);
-    next[Opt::Attention as usize] = options::read_attention_mode();
+    next[Opt::Attention as usize] = options::read_attention_mode(Some(opt(Opt::Attention)));
     let vals = options::opt_vals();
     let old = std::array::from_fn::<u32, { OPTS.len() }, _>(|i| vals[i].swap(next[i], Relaxed));
     let diff = |o: Opt| old[o as usize] != next[o as usize];
@@ -328,5 +329,6 @@ unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     if diff(Opt::NotifySide) || diff(Opt::NoToasts) || diff(Opt::FloatDock) { notify_ui::on_theme_changed(); }
     sync_glass_diffs(&old, &next); second::invalidate();
     if second::follow_settings() | clock_changed | start_icon_changed | moved || old != next { relook(true); }
+    runtime_preferences::publish(hwnd);
     settings::invalidate();
 }

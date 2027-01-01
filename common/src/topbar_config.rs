@@ -3,6 +3,33 @@ use std::path::PathBuf;
 
 pub const SETTINGS_ACTION_MESSAGE: &str = "WinRustTopbarSettingsAction";
 pub const SETTINGS_CHANGED_MESSAGE: &str = "WinRustTopbarPreferencesChanged";
+pub const PREFERENCE_MESSAGE: &str = "WinRustTopbarSetPreference";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum RuntimePreference { Attention = 1, OwnMonitor = 2, DragPreviews = 3 }
+
+impl RuntimePreference {
+    pub const ALL: [Self; 3] = [Self::Attention, Self::OwnMonitor, Self::DragPreviews];
+    pub fn from_id(id: usize) -> Option<Self> { Self::ALL.into_iter().find(|&p| p as usize == id) }
+    pub fn accepts(self, value: u32) -> bool { value <= if self == Self::Attention { 2 } else { 1 } }
+    pub fn property(self) -> &'static str { match self {
+        Self::Attention => "WinRust.Topbar.AttentionMode",
+        Self::OwnMonitor => "WinRust.Topbar.OwnMonitor",
+        Self::DragPreviews => "WinRust.Topbar.DragPreviews",
+    } }
+    pub fn decode(self, raw: usize) -> Option<u32> {
+        let value = u32::try_from(raw.checked_sub(1)?).ok()?;
+        self.accepts(value).then_some(value)
+    }
+}
+
+pub fn preference_request(id: usize, value: isize) -> Option<(RuntimePreference, u32)> {
+    let p = RuntimePreference::from_id(id)?;
+    let v = u32::try_from(value).ok()?;
+    p.accepts(v).then_some((p, v))
+}
+
 pub const ACTION_TILE: usize = 1;
 pub const ACTION_PIN_CLIPBOARD: usize = 2;
 pub const ACTION_PIN_TOGGLE: usize = 3;
@@ -45,6 +72,23 @@ pub fn claude_hooks_installed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_preference_contract_rejects_invalid_values() {
+        use RuntimePreference::*;
+        for p in RuntimePreference::ALL {
+            for v in 0..=if p == Attention { 2 } else { 1 } {
+                assert_eq!(preference_request(p as usize, v as isize), Some((p, v)));
+                assert_eq!(p.decode(v as usize + 1), Some(v));
+            }
+            assert_eq!(p.decode(0), None);
+            assert_eq!(p.decode(usize::MAX), None);
+            assert_eq!(preference_request(p as usize, -1), None);
+        }
+        assert_eq!(preference_request(0, 0), None);
+        assert_eq!(preference_request(4, 0), None);
+        assert_eq!(preference_request(OwnMonitor as usize, 2), None);
+        assert_eq!(preference_request(DragPreviews as usize, 2), None);
+    }
     #[test]
     fn settings_actions_are_narrow() {
         assert!((1..=4).all(allowed_settings_action));

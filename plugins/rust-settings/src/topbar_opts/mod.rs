@@ -12,6 +12,7 @@ mod preview_buttons;
 pub(crate) mod enhancements;
 pub(crate) mod tiler;
 mod toolbar;
+mod runtime_preferences;
 pub(crate) mod sections;
 mod sections_more; mod start_icon;
 
@@ -224,6 +225,7 @@ pub(super) fn flag_state(id: u8) -> Option<bool> {
         0 => read_opt("topbar-island.txt") != 0,
         1 => island_hud_on(),
         18 => winrust_common::startmenu::load().layout == winrust_common::startmenu::StartLayout::Grid,
+        32 => runtime_preferences::own_monitor(),
         122 => winrust_common::style::style().is_win7() || read_opt("topbar-start-win7.txt") != 0,
         tiler::RING_FLAG => tiler::ring_state(),
         124 => winrust_common::topbar_config::claude_hooks_installed(),
@@ -256,6 +258,7 @@ pub(crate) fn toggle_flag(id: u8) {
         0 => write_opt("topbar-island.txt", (read_opt("topbar-island.txt") == 0) as u32, 0),
         1 => write_opt("topbar-island-quiet.txt", if island_hud_on() { 1 } else { 2 }, 0),
         18 => { let mut p = winrust_common::startmenu::load(); p.toggle_list(); if winrust_common::startmenu::save(p) { winrust_common::startmenu::broadcast(); } }
+        32 => runtime_preferences::toggle_own_monitor(),
         47 => write_opt("topbar-prtsc-region.txt", if read_opt("topbar-prtsc-region.txt") == 1 { 2 } else { 1 }, 0),
         49 => {
             let next = (read_opt("topbar-shot-no-clipboard.txt") == 0) as u32;

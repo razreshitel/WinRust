@@ -41,11 +41,15 @@ fn save(key: &str, value: u32) {
 
 pub(super) fn flag(id: u8) -> Option<bool> {
     let &(key, default) = SWITCHES.get(id.checked_sub(70)? as usize)?;
-    Some(if key == user_prefs::DRAG_PREVIEWS { user_prefs::drag_previews() } else { user_prefs::get(key, u32::from(default)) != 0 })
+    Some(if key == user_prefs::DRAG_PREVIEWS { super::runtime_preferences::drag() } else { user_prefs::get(key, u32::from(default)) != 0 })
 }
 
 pub(super) fn toggle(id: u8) {
-    if let Some(on) = flag(id) { save(SWITCHES[(id - 70) as usize].0, u32::from(!on)); super::reload_topbar(0); }
+    if let Some(on) = flag(id) {
+        if id == 71 && super::runtime_preferences::write(winrust_common::topbar_config::RuntimePreference::DragPreviews, u32::from(!on)).is_some() { return; }
+        save(SWITCHES[(id - 70) as usize].0, u32::from(!on));
+        super::reload_topbar(0);
+    }
 }
 
 fn selected(c: &Choice, value: Option<u32>) -> usize {

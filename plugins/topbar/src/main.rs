@@ -93,6 +93,7 @@ mod grouping; // which windows share one taskbar button
 mod discord; // Discord's unread count from its window title
 mod geometry;
 mod options;
+mod runtime_preferences;
 mod popups;
 mod outside_click;
 mod switcher;

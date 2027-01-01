@@ -265,6 +265,7 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
                 super::start_icon::clear_in(&d);
             }
             st::reset_all();
+            super::runtime_preferences::set_attention(0);
             if !super::enhancements::reset() {
                 reload_topbar(0);
                 return Some(t!("Не удалось сбросить часть модификаций", "Some enhancements could not be reset", es: "No se pudieron restablecer algunas mejoras", ar: "تعذّرت إعادة تعيين بعض التحسينات", tw: "部分增強功能無法重設", fr: "Certaines améliorations n’ont pas pu être réinitialisées", de: "Einige Erweiterungen konnten nicht zurückgesetzt werden", tr: "Bazı iyileştirmeler sıfırlanamadı", pl: "Nie udało się zresetować niektórych ulepszeń").into());
