@@ -54,12 +54,19 @@ mod tests {
         unsafe {
             let (class, title) = (wide("STATIC"), wide("Addonfrm"));
             let style = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX;
-            let h = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 152, 152, 343, 170, null_mut(), null_mut(), null_mut(), null());
-            assert!(!h.is_null());
+            let make = || CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 152, 152, 343, 170, null_mut(), null_mut(), null_mut(), null());
+            let (h, helper) = (make(), make());
+            assert!(!h.is_null() && !helper.is_null());
             let exe = exe_of(h);
-            assert!(hidden_window_of(&exe).is_none_or(|(w, _)| w != h), "never on screen");
+            // Other parallel tests use the same test executable and create unrelated windows. Enumerate just this fixture's
+            // thread while using the production hidden-window eligibility and ranking callback unchanged.
+            let find = || super::super::exe::hidden_window_of_with(&exe, |callback, state| {
+                EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(), callback, state);
+            });
+            assert_eq!(find(), None, "neither helper was ever on screen");
             note(h);
-            assert_eq!(hidden_window_of(&exe).map(|(w, _)| w), Some(h), "it was on screen, then its app hid it");
+            assert_eq!(find().map(|(w, _)| w), Some(h), "it was on screen, then its app hid it");
+            DestroyWindow(helper);
             DestroyWindow(h);
         }
     }

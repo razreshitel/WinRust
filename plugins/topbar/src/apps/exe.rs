@@ -181,6 +181,10 @@ pub(crate) unsafe fn app_has_tray_icon(exe: &str, pid: u32) -> bool {
 /// nothing appears (#1193). Message sinks, tray helper windows, overlays and tiny placeholders are skipped and the
 /// best real app frame wins; the caller decides launch vs. show (see `hidden_pin_action`).
 pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<(HWND, bool)> {
+    hidden_window_of_with(exe, |callback, state| { EnumWindows(callback, state); })
+}
+
+pub(super) unsafe fn hidden_window_of_with(exe: &str, enumerate: impl FnOnce(WNDENUMPROC, LPARAM)) -> Option<(HWND, bool)> {
     struct Find { exe: String, best: Option<(u64, HWND, bool)> }
     unsafe extern "system" fn find(h: HWND, lp: LPARAM) -> i32 {
         let f = &mut *(lp as *mut Find);
@@ -227,7 +231,7 @@ pub(crate) unsafe fn hidden_window_of(exe: &str) -> Option<(HWND, bool)> {
         1
     }
     let mut f = Find { exe: exe.to_string(), best: None };
-    EnumWindows(Some(find), &mut f as *mut _ as LPARAM);
+    enumerate(Some(find), &mut f as *mut _ as LPARAM);
     f.best.map(|(_, h, tray_main)| (h, tray_main))
 }
 
