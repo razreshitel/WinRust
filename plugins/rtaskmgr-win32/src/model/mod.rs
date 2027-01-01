@@ -130,8 +130,21 @@ pub struct Row {
     pub sev: u8,
     pub tip: String,
     pub pids: Vec<u32>,
+    pub births: Vec<(u32, u64)>,
     pub header: bool, // a heading of a section ("Current windows" / "Background processes", #680): not selectable, only cells[0] is shown
     pub aux: String, // служебное: имя службы, ключ автозагрузки и т.п.
+}
+
+impl Row {
+    pub fn birth(&self, pid: u32) -> u64 {
+        self.births.iter().find(|&(p, _)| *p == pid).map_or(0, |(_, b)| *b)
+    }
+
+    pub fn same_selection(&self, next: &Self) -> bool {
+        if self.births.is_empty() || next.births.is_empty() { return self.births.is_empty() && next.births.is_empty(); }
+        self.births.iter().any(|b| next.births.contains(b))
+            && !self.births.iter().any(|(pid, born)| next.births.iter().any(|(p, b)| p == pid && b != born))
+    }
 }
 
 pub fn dec(v: f64, digits: usize) -> String {
@@ -203,7 +216,7 @@ mod tests {
     #[test]
     fn webview_processes_belong_to_their_app() {
         let proc = |pid, ppid, name: &str| Proc {
-            pid, ppid, name: name.into(), exe: None, cmd: String::new(), start_time: 0, cpu: 0.0, avg: 0.0,
+            pid, ppid, name: name.into(), exe: None, cmd: String::new(), start_time: 0, born: u64::from(pid), cpu: 0.0, avg: 0.0,
             mem: 0, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0,
             reasons: vec![], title: None, user: String::new(),
         };
@@ -212,6 +225,19 @@ mod tests {
         let by_pid = procs.iter().map(|p| (p.pid, p)).collect();
         let host = |i: usize| host_of(&by_pid, &procs[i]).pid;
         assert_eq!((host(2), host(3), host(4)), (1, 4, 5));
+        let reused = Proc { born: 100, ..procs[0].clone() };
+        let reused_parent = [(1, &reused), (2, &procs[1])].into_iter().collect();
+        assert_eq!(host_of(&reused_parent, &procs[1]).pid, 2);
+    }
+
+    #[test]
+    fn process_selection_does_not_follow_reused_pid() {
+        let row = |births| Row { births, ..Default::default() };
+        assert!(!row(vec![(7, 10)]).same_selection(&row(vec![(7, 11)])));
+        assert!(!row(vec![(7, 10), (8, 20)]).same_selection(&row(vec![(7, 11), (8, 20)])));
+        assert!(row(vec![(7, 10), (8, 20)]).same_selection(&row(vec![(7, 10), (9, 30)])));
+        assert!(!row(vec![(7, 10)]).same_selection(&row(vec![(9, 30)])));
+        assert!(row(vec![]).same_selection(&row(vec![])));
     }
 
     #[test]
@@ -390,7 +416,7 @@ mod tests {
     fn idle(n: u32, kinds: u32, turned: bool) -> Data {
         let mut d = Data::new(crate::store::Settings::default());
         d.procs = (1..=n).map(|i| Proc {
-            pid: i * 4, ppid: 0, name: format!("app{:02}.exe", i % kinds), exe: Some(format!(r"C:\no\such\folder\app{:02}.exe", i % kinds)), cmd: String::new(), start_time: 0, cpu: 0.0, avg: 0.0,
+            pid: i * 4, ppid: 0, name: format!("app{:02}.exe", i % kinds), exe: Some(format!(r"C:\no\such\folder\app{:02}.exe", i % kinds)), cmd: String::new(), start_time: 0, born: 0, cpu: 0.0, avg: 0.0,
             mem: 50 << 20, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0, reasons: vec![], title: None, user: "u".into(),
         }).collect();
         if turned {

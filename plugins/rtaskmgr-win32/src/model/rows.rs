@@ -89,6 +89,7 @@ pub(super) fn proc_row(d: &Data, key: String, depth: u8, name: String, members: 
         sev,
         tip: tip_for(members, members.len() > 1),
         pids: members.iter().map(|p| p.pid).collect(),
+        births: members.iter().map(|p| (p.pid, p.born)).collect(),
         header: false,
         aux: String::new(),
     }
@@ -102,10 +103,9 @@ pub(super) fn is_webview(p: &Proc) -> bool {
 /// WebView2 processes are counted with the app that embeds them, not in one "msedgewebview2" pile: the parent chain
 /// up to the first other program. Without a living parent the process stays on its own.
 pub(super) fn host_of<'a>(by_pid: &HashMap<u32, &'a Proc>, mut p: &'a Proc) -> &'a Proc {
-    // shortcut: a reused parent PID is believed; compare start times if a wrong group is ever seen
     for _ in 0..8 {
         match by_pid.get(&p.ppid) {
-            Some(&parent) if is_webview(p) => p = parent,
+            Some(&parent) if is_webview(p) && parent.born != 0 && p.born >= parent.born => p = parent,
             _ => break,
         }
     }

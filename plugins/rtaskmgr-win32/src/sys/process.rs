@@ -22,6 +22,67 @@ pub(super) fn with_proc<T>(pid: u32, access: u32, f: impl FnOnce(HANDLE) -> T) -
     }
 }
 
+fn live_birth(h: HANDLE) -> Option<u64> {
+    use winapi::{shared::minwindef::FILETIME, um::processthreadsapi::GetProcessTimes};
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut born, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+    (unsafe { GetProcessTimes(h, &mut born, &mut exit, &mut kernel, &mut user) } != 0)
+        .then_some((born.dwHighDateTime as u64) << 32 | born.dwLowDateTime as u64)
+}
+
+fn allowed_identity(born: u64, actual: Option<u64>, critical: Option<bool>, name: Option<&str>) -> bool {
+    born != 0 && actual == Some(born) && critical == Some(false)
+        && name.is_some_and(|n| !crate::data::CRITICAL.iter().any(|c| n.eq_ignore_ascii_case(c)))
+}
+
+fn with_selected<T>(pid: u32, born: u64, access: u32, f: impl FnOnce(HANDLE) -> T) -> Result<T, u32> {
+    use winapi::{shared::winerror::ERROR_INVALID_DATA, um::errhandlingapi::GetLastError};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn IsProcessCritical(h: HANDLE, result: *mut i32) -> i32;
+    }
+    if pid == 0 || born == 0 { return Err(ERROR_INVALID_DATA); }
+    unsafe {
+        let h = OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return Err(GetLastError()); }
+        let mut critical = 0;
+        let critical = (IsProcessCritical(h, &mut critical) != 0).then_some(critical != 0);
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        let name = (winapi::um::winbase::QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len) != 0)
+            .then(|| String::from_utf16_lossy(&path[..len as usize]));
+        let name = name.as_deref().and_then(|p| p.rsplit(['\\', '/']).next());
+        let result = if allowed_identity(born, live_birth(h), critical, name) { Ok(f(h)) } else { Err(ERROR_INVALID_DATA) };
+        CloseHandle(h);
+        result
+    }
+}
+
+pub fn selected_exists(pid: u32, born: u64) -> bool {
+    with_selected(pid, born, 0, |_| true).unwrap_or(false)
+}
+
+pub fn set_selected_priority(pid: u32, born: u64, class: u32) -> bool {
+    with_selected(pid, born, PROCESS_SET_INFORMATION, |h| unsafe { SetPriorityClass(h, class) != 0 }).unwrap_or(false)
+}
+
+#[cfg(test)]
+#[test]
+fn selected_identity_rejects_reuse_and_critical_processes() {
+    assert!(allowed_identity(10, Some(10), Some(false), Some("notepad.exe")));
+    assert!(!allowed_identity(10, Some(11), Some(false), Some("notepad.exe")));
+    assert!(!allowed_identity(10, Some(10), Some(true), Some("notepad.exe")));
+    assert!(!allowed_identity(10, Some(10), Some(false), Some("LSASS.EXE")));
+    assert!(!allowed_identity(0, Some(0), Some(false), Some("notepad.exe")));
+    assert!(!allowed_identity(10, None, Some(false), Some("notepad.exe")));
+    assert!(!allowed_identity(10, Some(10), None, Some("notepad.exe")));
+    assert!(!allowed_identity(10, Some(10), Some(false), None));
+    let pid = std::process::id();
+    let born = crate::sys::process_usage()[&pid].born;
+    assert!(selected_exists(pid, born));
+    assert!(!selected_exists(pid, born + 1));
+}
+
 pub static PRIORITIES: std::sync::LazyLock<[(&'static str, u32); 5]> = std::sync::LazyLock::new(|| [
     (t!("Низкий", "Low", ar: "منخفضة", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig", fr: "Faible", tr: "Düşük", tw: "低", uk: "Низький", pl: "Niski"), IDLE_PRIORITY_CLASS),
     (t!("Ниже среднего", "Below normal", ar: "أدنى من العادية", ja: "通常以下", pt: "Abaixo do normal", zh: "低于正常", es: "Por debajo de lo normal", de: "Niedriger als normal", fr: "Inférieure à la normale", tr: "Normalin altında", tw: "低於標準", uk: "Нижче середнього", pl: "Poniżej normalnego"), BELOW_NORMAL_PRIORITY_CLASS),
@@ -64,8 +125,8 @@ pub fn ensure_priority(pid: u32, expected_name: &str, class: u32) -> bool {
 }
 
 /// `half = true` — только первая половина логических ядер, иначе все.
-pub fn set_affinity(pid: u32, half: bool) -> bool {
-    with_proc(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {
+pub fn set_affinity(pid: u32, born: u64, half: bool) -> bool {
+    with_selected(pid, born, PROCESS_SET_INFORMATION, |h| unsafe {
         let (mut pm, mut sm) = (0usize, 0usize);
         if GetProcessAffinityMask(h, &mut pm, &mut sm) == 0 {
             return false;
@@ -120,8 +181,8 @@ unsafe extern "system" {
     fn NtResumeProcess(h: HANDLE) -> i32;
 }
 
-pub fn suspend(pid: u32, on: bool) -> bool {
-    with_proc(pid, 0x0800 /*PROCESS_SUSPEND_RESUME*/, |h| unsafe {
+pub fn suspend(pid: u32, born: u64, on: bool) -> bool {
+    with_selected(pid, born, 0x0800 /*PROCESS_SUSPEND_RESUME*/, |h| unsafe {
         (if on { NtSuspendProcess(h) } else { NtResumeProcess(h) }) >= 0
     })
     .unwrap_or(false)
@@ -129,7 +190,7 @@ pub fn suspend(pid: u32, on: bool) -> bool {
 
 
 /// Режим эффективности: низкий приоритет + энергосбережение (EcoQoS). `on = false` возвращает обычный режим.
-pub fn set_efficiency(pid: u32, on: bool) -> bool {
+pub fn set_efficiency(pid: u32, born: u64, on: bool) -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetProcessInformation(h: HANDLE, class: i32, info: *const std::ffi::c_void, size: u32) -> i32;
@@ -141,18 +202,18 @@ pub fn set_efficiency(pid: u32, on: bool) -> bool {
         state: u32,
     }
     // приоритет до включения режима: его и возвращаем
-    static BEFORE: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
-    // Querying the old priority is optional. Sandboxed processes may grant only SET.
+    static BEFORE: std::sync::Mutex<Vec<(u32, u64, u32)>> = std::sync::Mutex::new(Vec::new());
     let apply = |h| unsafe {
         // control = 0 при выключении: троттлинг снова решает Windows (control = 1, state = 0 запретил бы его)
         let t = Throttle { version: 1, control: on as u32 /*EXECUTION_SPEED*/, state: on as u32 };
         let a = SetProcessInformation(h, 4 /*ProcessPowerThrottling*/, &t as *const _ as *const _, std::mem::size_of::<Throttle>() as u32) != 0;
         let mut before = BEFORE.lock().unwrap();
-        let found = before.iter().position(|b| b.0 == pid);
-        let old = found.map(|i| before.swap_remove(i).1);
+        before.retain(|b| b.0 != pid || b.1 == born);
+        let found = before.iter().position(|b| b.0 == pid && b.1 == born);
+        let old = found.map(|i| before.swap_remove(i).2);
         let class = if on {
             let now = old.unwrap_or_else(|| GetPriorityClass(h));
-            before.push((pid, now));
+            before.push((pid, born, now));
             IDLE_PRIORITY_CLASS
         } else {
             old.filter(|&c| c != 0).unwrap_or(NORMAL_PRIORITY_CLASS)
@@ -160,9 +221,7 @@ pub fn set_efficiency(pid: u32, on: bool) -> bool {
         let b = SetPriorityClass(h, class) != 0;
         a || b
     };
-    with_proc(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, apply)
-        .or_else(|| with_proc(pid, PROCESS_SET_INFORMATION, apply))
-        .unwrap_or(false)
+    with_selected(pid, born, PROCESS_SET_INFORMATION, apply).unwrap_or(false)
 }
 
 
@@ -202,21 +261,21 @@ pub fn kill(pid: u32) -> bool {
 }
 
 /// Ends a process the user chose. One that has already gone (children leave with their parent) counts as ended.
-pub fn end(pid: u32) -> bool {
-    use winapi::{shared::winerror::ERROR_INVALID_PARAMETER, um::{errhandlingapi::GetLastError, processthreadsapi::TerminateProcess, synchapi::WaitForSingleObject, winnt::{PROCESS_TERMINATE, SYNCHRONIZE}}};
+pub fn end(pid: u32, born: u64) -> bool {
+    use winapi::{shared::winerror::ERROR_INVALID_PARAMETER, um::{processthreadsapi::TerminateProcess, synchapi::WaitForSingleObject, winnt::{PROCESS_TERMINATE, SYNCHRONIZE}}};
     winrust_common::mem::enable_privilege("SeDebugPrivilege"); // an administrator may end other accounts' processes, as taskkill /F does
-    with_proc(pid, PROCESS_TERMINATE | SYNCHRONIZE, |h| unsafe { TerminateProcess(h, 1) != 0 || WaitForSingleObject(h, 0) == 0 })
-        .unwrap_or_else(|| unsafe { GetLastError() } == ERROR_INVALID_PARAMETER) // no such PID
+    with_selected(pid, born, PROCESS_TERMINATE | SYNCHRONIZE, |h| unsafe { TerminateProcess(h, 1) != 0 || WaitForSingleObject(h, 0) == 0 })
+        .unwrap_or_else(|e| e == ERROR_INVALID_PARAMETER) // no such PID
 }
 
 /// Ends a process and waits until it is gone, at most `ms` (not for the UI thread). Err is the Win32 error code.
-pub fn end_and_wait(pid: u32, ms: u32) -> Result<(), u32> {
+pub fn end_and_wait(pid: u32, born: u64, ms: u32) -> Result<(), u32> {
     use winapi::{shared::winerror::WAIT_TIMEOUT, um::{errhandlingapi::GetLastError, processthreadsapi::TerminateProcess, synchapi::WaitForSingleObject, winnt::{PROCESS_TERMINATE, SYNCHRONIZE}}};
-    with_proc(pid, PROCESS_TERMINATE | SYNCHRONIZE, |h| unsafe {
+    with_selected(pid, born, PROCESS_TERMINATE | SYNCHRONIZE, |h| unsafe {
         if TerminateProcess(h, 1) == 0 {
             return Err(GetLastError());
         }
         if WaitForSingleObject(h, ms) == 0 { Ok(()) } else { Err(WAIT_TIMEOUT) }
     })
-    .unwrap_or_else(|| Err(unsafe { GetLastError() }))
+    .and_then(|result| result)
 }

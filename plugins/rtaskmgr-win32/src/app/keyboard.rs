@@ -162,7 +162,9 @@ impl App {
             ui.hold = None;
         }
         if let Some(k) = ui.sel.clone() {
-            if !rows.iter().any(|r| r.key == k) {
+            let old = ui.rows.iter().find(|r| r.key == k);
+            let next = rows.iter().find(|r| r.key == k);
+            if !old.zip(next).is_some_and(|(a, b)| a.same_selection(b)) {
                 ui.sel = None;
             }
         }

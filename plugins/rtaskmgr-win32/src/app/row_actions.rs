@@ -21,6 +21,11 @@ impl App {
                 }
             }
         }
+        let tree = if act == Act::EndTree {
+            let d = self.data.borrow();
+            let roots: Vec<u32> = pids.iter().copied().filter(|&pid| d.procs.iter().any(|p| p.pid == pid && p.born != 0 && p.born == row.birth(pid))).collect();
+            tree_pids(&d.procs, &roots).into_iter().filter_map(|pid| d.procs.iter().find(|p| p.pid == pid && p.born != 0).map(|p| (pid, p.born))).collect::<Vec<_>>()
+        } else { vec![] };
         let ask = self.data.borrow().cfg.ask_end;
         if ask && (act == Act::EndTask && pids.len() > 1 || act == Act::EndTree) && !self.confirm(&tf!("Завершить процессов: {} (для дерева — вместе с потомками)?", "End {} processes (for a tree, together with their children)?", ar: "إنهاء {} عملية (للشجرة، مع عملياتها الفرعية)؟", ja: "{} 個のプロセスを終了しますか (ツリーの場合は子プロセスも含む)?", pt: "Finalizar {} processos (no caso de árvore, junto com os filhos)?", zh: "结束 {} 个进程（若是进程树，将连同子进程一起结束）？", es: "¿Finalizar {} procesos (en un árbol, junto con sus procesos hijos)?", de: "{} Prozesse beenden (bei einer Struktur zusammen mit ihren untergeordneten Prozessen)?", fr: "Terminer {} processus (avec leurs enfants pour une arborescence) ?", tr: "{} işlem sonlandırılsın mı (ağaçsa alt işlemleriyle birlikte)?", tw: "確定要結束 {} 個處理程序（若為樹狀目錄，將連同子處理程序一併結束）？", uk: "Завершити процесів: {} (для дерева — разом із дочірніми)?", pl: "Zakończyć procesy ({}) (w przypadku drzewa razem z procesami podrzędnymi)?", pids.len())) {
             return;
@@ -32,7 +37,7 @@ impl App {
         };
         match act {
             Act::EndTask => {
-                let ok = pids.iter().filter(|&&p| sys::end(p)).count();
+                let ok = pids.iter().filter(|&&p| sys::end(p, row.birth(p))).count();
                 report(t!("Завершение", "Ending", ja: "終了中", pt: "Finalizando", zh: "正在结束", es: "Finalizando", de: "Beenden", fr: "Arrêt en cours", tr: "Sonlandırılıyor", tw: "正在結束", uk: "Завершення", ar: "جارٍ الإنهاء", pl: "Kończenie"), ok);
             }
             Act::Restart => {
@@ -41,15 +46,15 @@ impl App {
                 }
             }
             Act::EndTree => {
-                let all = tree_pids(&self.data.borrow().procs, &pids);
-                let ok = all.iter().filter(|&&p| sys::end(p)).count();
+                let all = tree;
+                let ok = all.iter().filter(|&&(p, born)| sys::end(p, born)).count();
                 self.toast(&tf!("Завершено {ok} из {} (с потомками)", "Ended {ok} of {} (with children)", ja: "{} 件中 {ok} 件を終了しました (子プロセス含む)", pt: "Finalizados {ok} de {} (com os filhos)", zh: "已结束 {ok} 个，共 {} 个（含子进程）", es: "Finalizados {ok} de {} (con sus hijos)", de: "{ok} von {} beendet (mit untergeordneten Prozessen)", fr: "{ok} sur {} terminés (avec les enfants)", tr: "{ok} / {} işlem sonlandırıldı (alt işlemleriyle)", tw: "已結束 {ok}/{} 個（含子處理程序）", uk: "Завершено {ok} із {} (із дочірніми)", ar: "أُنهيت {ok} من {} (مع الفرعية)", pl: "Zakończono {ok} z {} (z podrzędnymi)", all.len()));
             }
-            Act::Prio(c) => report(t!("Приоритет", "Priority", ar: "الأولوية", ja: "優先度", pt: "Prioridade", zh: "优先级", es: "Prioridad", de: "Priorität", fr: "Priorité", tr: "Öncelik", tw: "優先順序", uk: "Пріоритет", pl: "Priorytet"), pids.iter().filter(|&&p| sys::set_priority(p, c)).count()),
+            Act::Prio(c) => report(t!("Приоритет", "Priority", ar: "الأولوية", ja: "優先度", pt: "Prioridade", zh: "优先级", es: "Prioridad", de: "Priorität", fr: "Priorité", tr: "Öncelik", tw: "優先順序", uk: "Пріоритет", pl: "Priorytet"), pids.iter().filter(|&&p| sys::set_selected_priority(p, row.birth(p), c)).count()),
             Act::Suspend(on) => {
                 // Windows counts: a program suspended twice needs two resumes, so an already suspended one is left as it is
                 let had = self.data.borrow().suspended.clone();
-                let ok: Vec<u32> = pids.iter().copied().filter(|p| (on && had.contains(p)) || sys::suspend(*p, on)).collect();
+                let ok: Vec<u32> = pids.iter().copied().filter(|p| if on && had.contains(p) { sys::selected_exists(*p, row.birth(*p)) } else { sys::suspend(*p, row.birth(*p), on) }).collect();
                 {
                     let mut d = self.data.borrow_mut();
                     for p in &ok {
@@ -60,7 +65,7 @@ impl App {
             }
             Act::Efficiency => {
                 let on = !pids.iter().all(|p| self.data.borrow().efficiency.contains(p));
-                let ok: Vec<u32> = pids.iter().copied().filter(|&p| sys::set_efficiency(p, on)).collect();
+                let ok: Vec<u32> = pids.iter().copied().filter(|&p| sys::set_efficiency(p, row.birth(p), on)).collect();
                 {
                     let mut d = self.data.borrow_mut();
                     for p in &ok {
@@ -69,7 +74,7 @@ impl App {
                 }
                 report(if on { t!("Режим эффективности включён", "Efficiency mode on", ar: "وضع الكفاءة يعمل", ja: "効率モードをオンにしました", pt: "Modo de eficiência ligado", zh: "能效模式已开启", es: "Modo de eficiencia activado", de: "Effizienzmodus an", fr: "Mode d’efficacité activé", tr: "Verimlilik modu açık", tw: "已開啟效率模式", uk: "Режим ефективності увімкнено", pl: "Tryb wydajności włączony") } else { t!("Режим эффективности выключен", "Efficiency mode off", ar: "وضع الكفاءة متوقف", ja: "効率モードをオフにしました", pt: "Modo de eficiência desligado", zh: "能效模式已关闭", es: "Modo de eficiencia desactivado", de: "Effizienzmodus aus", fr: "Mode d’efficacité désactivé", tr: "Verimlilik modu kapalı", tw: "已關閉效率模式", uk: "Режим ефективності вимкнено", pl: "Tryb wydajności wyłączony") }, ok.len());
             }
-            Act::Affinity(half) => report(t!("Привязка к ядрам", "Core affinity", ar: "تقارب الأنوية", ja: "コア アフィニティ", pt: "Afinidade de núcleos", zh: "CPU 相关性", es: "Afinidad de núcleos", de: "Kernaffinität", fr: "Affinité des cœurs", tr: "Çekirdek ataması", tw: "核心親和性", uk: "Прив'язка до ядер", pl: "Koligacja rdzeni"), pids.iter().filter(|&&p| sys::set_affinity(p, half)).count()),
+            Act::Affinity(half) => report(t!("Привязка к ядрам", "Core affinity", ar: "تقارب الأنوية", ja: "コア アフィニティ", pt: "Afinidade de núcleos", zh: "CPU 相关性", es: "Afinidad de núcleos", de: "Kernaffinität", fr: "Affinité des cœurs", tr: "Çekirdek ataması", tw: "核心親和性", uk: "Прив'язка до ядер", pl: "Koligacja rdzeni"), pids.iter().filter(|&&p| sys::set_affinity(p, row.birth(p), half)).count()),
             Act::OpenDir | Act::Properties => {
                 let d = self.data.borrow();
                 let path = pids.iter().find_map(|&p| d.procs.iter().find(|x| x.pid == p).and_then(|x| x.exe.clone()));
@@ -190,11 +195,11 @@ impl App {
 }
 
 pub(super) fn filter_non_critical(procs: &[Proc], pids: &mut Vec<u32>) {
-    pids.retain(|&p| procs.iter().find(|x| x.pid == p).is_none_or(|x| !CRITICAL.contains(&x.name.to_lowercase().as_str())));
+    pids.retain(|&p| procs.iter().find(|x| x.pid == p).is_some_and(|x| !CRITICAL.contains(&x.name.to_lowercase().as_str())));
 }
 
 pub(super) fn tree_pids(procs: &[Proc], roots: &[u32]) -> Vec<u32> {
-    let starts: HashMap<u32, u64> = procs.iter().map(|p| (p.pid, p.start_time)).collect();
+    let starts: HashMap<u32, u64> = procs.iter().map(|p| (p.pid, p.born)).collect();
     let parents = tree_parents(procs.iter().map(|p| (p.pid, p.ppid, p.name.as_str())), |p| starts.get(&p).copied().unwrap_or(0));
     descendants(&parents, roots)
 }

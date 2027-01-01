@@ -73,6 +73,7 @@ impl Data {
         // A fresh snapshot replaces all old titles, including those of windows that closed.
         let mut prev_cmds: HashMap<(u32, u64), String> = HashMap::with_capacity(self.procs.len());
         let mut old_titles = Vec::new();
+        let old_births: HashMap<u32, u64> = self.procs.iter().map(|p| (p.pid, p.born)).collect();
         for p in self.procs.drain(..) {
             if !p.cmd.is_empty() {
                 prev_cmds.insert((p.pid, p.start_time), p.cmd);
@@ -112,6 +113,7 @@ impl Data {
                 exe,
                 cmd,
                 start_time,
+                born: snapshot_birth(used.born, start_time),
                 cpu: cur.get(&pid).copied().unwrap_or(0.0),
                 avg: self.ema.get(&pid).copied().unwrap_or(0.0),
                 mem: used.private_ws,
@@ -126,8 +128,10 @@ impl Data {
         }
         self.assessed.retain(|pid| cur.contains_key(&pid));
         self.user_cache.retain(|k, _| cur.contains_key(k));
-        self.efficiency.retain(|p| cur.contains_key(p));
-        self.suspended.retain(|p| cur.contains_key(p));
+        let current_births: HashMap<u32, u64> = self.procs.iter().map(|p| (p.pid, p.born)).collect();
+        let same = |pid: &u32| current_births.get(pid).is_some_and(|b| *b != 0 && old_births.get(pid) == Some(b));
+        self.efficiency.retain(same);
+        self.suspended.retain(same);
 
         // ---- ряды для графиков ----
         let (rx, tx) = self.sample.net.as_ref().map_or_else(
@@ -267,6 +271,19 @@ fn join_cmd(raw: &[std::ffi::OsString]) -> String {
     raw.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
 }
 
+fn snapshot_birth(born: u64, started: u64) -> u64 {
+    if started != 0 && (born / 10_000_000).checked_sub(11_644_473_600) == Some(started) { born } else { 0 }
+}
+
+#[cfg(test)]
+#[test]
+fn kernel_birth_must_match_process_snapshot() {
+    let born = (11_644_473_600 + 123) * 10_000_000 + 42;
+    assert_eq!(snapshot_birth(born, 123), born);
+    assert_eq!(snapshot_birth(born, 124), 0);
+    assert_eq!(snapshot_birth(born, 0), 0);
+}
+
 fn reuse_cmd(prev: &mut HashMap<(u32, u64), String>, pid: u32, start_time: u64, raw: &[std::ffi::OsString]) -> String {
     prev.remove(&(pid, start_time)).unwrap_or_else(|| join_cmd(raw))
 }
@@ -344,6 +361,9 @@ mod tests {
         let cmd1 = super::super::process_cmd(&d, me);
         let st1 = d.procs.iter().find(|p| p.pid == me).unwrap().start_time;
         assert!(!cmd1.is_empty() && st1 > 0);
+        let b1 = d.procs.iter().find(|p| p.pid == me).unwrap().born;
+        assert_eq!(b1, crate::sys::process_usage()[&me].born);
+        assert!(b1 > 0);
 
         // Tick 2: non-empty cmd is reused when (pid, start_time) matches.
         d.procs.iter_mut().find(|p| p.pid == me).unwrap().cmd = String::from("cached-cmd");
@@ -352,10 +372,16 @@ mod tests {
         assert_eq!(d.procs.iter().find(|p| p.pid == me).unwrap().start_time, st1);
 
         // Tick 3: a different start_time (PID reuse) refreshes cmd from sysinfo.
-        d.procs.iter_mut().find(|p| p.pid == me).unwrap().start_time = st1.wrapping_sub(1);
+        d.efficiency.insert(me);
+        d.suspended.insert(me);
+        let old = d.procs.iter_mut().find(|p| p.pid == me).unwrap();
+        old.start_time = st1.wrapping_sub(1);
+        old.born = b1 - 1;
         d.apply(Gathered { dt: 1.0, real: 1.0, cpu: Default::default(), sample: Default::default(), slow: Default::default() });
         assert_eq!(super::super::process_cmd(&d, me), cmd1);
         assert_eq!(d.procs.iter().find(|p| p.pid == me).unwrap().start_time, st1);
+
+        assert!(!d.efficiency.contains(&me) && !d.suspended.contains(&me));
 
         // Tick 4: an empty cmd is not cached, so sysinfo's cmd is read again.
         d.procs.iter_mut().find(|p| p.pid == me).unwrap().cmd.clear();

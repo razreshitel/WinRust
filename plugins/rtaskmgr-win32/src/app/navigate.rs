@@ -143,8 +143,13 @@ impl App {
     /// Shows a menu at a point of the window and does what was chosen.
     pub(super) fn popup(&self, hwnd: HWND, items: &[MI], x: i32, y: i32) {
         let (px, py) = self.to_screen(hwnd, x, y);
+        let row = if matches!(self.ui.borrow().page, Page::Processes | Page::Users | Page::Details) { self.selected_row() } else { None };
         if let Some(a) = self.show_menu(hwnd, items, px, py) {
-            self.do_act(a);
+            if let Some(row) = row.filter(|_| matches!(a, Act::EndTask | Act::EndTree | Act::Restart | Act::Suspend(_) | Act::Prio(_) | Act::Efficiency | Act::Affinity(_))) {
+                self.act_process(&row, a);
+            } else {
+                self.do_act(a);
+            }
         }
     }
 }

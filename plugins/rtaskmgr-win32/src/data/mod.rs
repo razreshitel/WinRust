@@ -35,6 +35,7 @@ pub struct Proc {
     pub exe: Option<String>,
     pub cmd: String,
     pub start_time: u64,
+    pub born: u64,
     pub cpu: f32, // % от всех ядер
     pub avg: f32, // среднее за ~30 с
     pub mem: u64, // private working set, as in Windows' Task Manager
@@ -340,7 +341,7 @@ mod tests {
             .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
         let image = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_string();
         let snapshot = |pid| Proc {
-            pid, ppid: 0, name: image.to_uppercase(), exe: None, cmd: String::new(), start_time: 0,
+            pid, ppid: 0, name: image.to_uppercase(), exe: None, cmd: String::new(), start_time: 0, born: 0,
             cpu: 0.0, avg: 0.0, mem: 0, commit: 0, disk: 0.0, net: 0.0,
             gpu: 0.0, reasons: vec![], title: None, user: String::new(),
         };

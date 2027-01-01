@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn priority_rule_selection_requires_one_noncritical_executable() {
         let proc = |pid, name: &str| Proc {
-            pid, ppid: 0, name: name.into(), exe: None, cmd: String::new(), start_time: 0, cpu: 0.0, avg: 0.0,
+            pid, ppid: 0, name: name.into(), exe: None, cmd: String::new(), start_time: 0, born: 0, cpu: 0.0, avg: 0.0,
             mem: 0, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0,
             reasons: vec![], title: None, user: String::new(),
         };
@@ -428,20 +428,20 @@ mod tests {
     #[test]
     fn filter_non_critical_drops_protected_names_case_insensitively() {
         let proc = |pid, name: &str| Proc {
-            pid, ppid: 0, name: name.into(), exe: None, cmd: String::new(), start_time: 0, cpu: 0.0, avg: 0.0,
+            pid, ppid: 0, name: name.into(), exe: None, cmd: String::new(), start_time: 0, born: 0, cpu: 0.0, avg: 0.0,
             mem: 0, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0,
             reasons: vec![], title: None, user: String::new(),
         };
         let procs = vec![proc(1, "CSRSS.EXE"), proc(2, "lsass.exe"), proc(3, "notepad.exe")];
         let mut pids = vec![1, 2, 3, 99];
         row_actions::filter_non_critical(&procs, &mut pids);
-        assert_eq!(pids, vec![3, 99]);
+        assert_eq!(pids, vec![3]);
     }
 
     #[test]
-    fn tree_pids_uses_proc_start_times_without_locking_sources() {
+    fn tree_pids_uses_exact_births_without_locking_sources() {
         let proc = |pid, ppid, name: &str, start_time| Proc {
-            pid, ppid, name: name.into(), exe: None, cmd: String::new(), start_time, cpu: 0.0, avg: 0.0,
+            pid, ppid, name: name.into(), exe: None, cmd: String::new(), start_time, born: start_time, cpu: 0.0, avg: 0.0,
             mem: 0, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0,
             reasons: vec![], title: None, user: String::new(),
         };
@@ -449,7 +449,7 @@ mod tests {
             proc(1, 0, "root.exe", 100),
             proc(2, 1, "child.exe", 150),
             proc(3, 2, "grandchild.exe", 150),
-            proc(4, 1, "reused.exe", 50),
+            Proc { born: 50, ..proc(4, 1, "reused.exe", 100) },
             proc(5, 1, "LSASS.EXE", 200),
             proc(6, 5, "under_crit.exe", 250),
             proc(7, 99, "orphan.exe", 300),

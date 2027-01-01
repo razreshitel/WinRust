@@ -48,11 +48,13 @@ pub fn offered(row: &Row) -> bool {
 /// Restarts the shell of this row in the background. False: nothing to do (already running, or the shell has just gone).
 pub fn start(row: &Row) -> bool {
     let Some(pid) = shell_pid().filter(|p| row.pids.contains(p)) else { return false };
+    let born = row.birth(pid);
+    if born == 0 { return false; }
     if BUSY.swap(true, Relaxed) {
         return false;
     }
     spawn(move || {
-        if let Err(e) = restart(pid) {
+        if let Err(e) = restart(pid, born) {
             FAILED.lock().unwrap().push(e);
         }
         BUSY.store(false, Relaxed);
@@ -60,9 +62,9 @@ pub fn start(row: &Row) -> bool {
     true
 }
 
-fn restart(pid: u32) -> Result<(), String> {
+fn restart(pid: u32, born: u64) -> Result<(), String> {
     let before = shells();
-    sys::end_and_wait(pid, 10_000).map_err(|e| tf!("Не удалось завершить Проводник: ошибка Win32 {e}", "Could not end Explorer: Win32 error {e}", ar: "تعذر إنهاء Explorer: خطأ Win32 {e}", ja: "エクスプローラーを終了できませんでした: Win32 エラー {e}", pt: "Não foi possível finalizar o Explorer: erro Win32 {e}", zh: "无法结束资源管理器：Win32 错误 {e}", es: "No se pudo finalizar el Explorador: error de Win32 {e}", de: "Explorer konnte nicht beendet werden: Win32-Fehler {e}", fr: "Impossible de terminer l’Explorateur : erreur Win32 {e}", tr: "Gezgin sonlandırılamadı: Win32 hatası {e}", tw: "無法結束檔案總管：Win32 錯誤 {e}", ko: "탐색기를 종료할 수 없습니다: Win32 오류 {e}", uk: "Не вдалося завершити Провідник: помилка Win32 {e}", pl: "Nie udało się zakończyć Eksploratora: błąd Win32 {e}"))?;
+    sys::end_and_wait(pid, born, 10_000).map_err(|e| tf!("Не удалось завершить Проводник: ошибка Win32 {e}", "Could not end Explorer: Win32 error {e}", ar: "تعذر إنهاء Explorer: خطأ Win32 {e}", ja: "エクスプローラーを終了できませんでした: Win32 エラー {e}", pt: "Não foi possível finalizar o Explorer: erro Win32 {e}", zh: "无法结束资源管理器：Win32 错误 {e}", es: "No se pudo finalizar el Explorador: error de Win32 {e}", de: "Explorer konnte nicht beendet werden: Win32-Fehler {e}", fr: "Impossible de terminer l’Explorateur : erreur Win32 {e}", tr: "Gezgin sonlandırılamadı: Win32 hatası {e}", tw: "無法結束檔案總管：Win32 錯誤 {e}", ko: "탐색기를 종료할 수 없습니다: Win32 오류 {e}", uk: "Не вдалося завершити Провідник: помилка Win32 {e}", pl: "Nie udało się zakończyć Eksploratora: błąd Win32 {e}"))?;
     // Winlogon (AutoRestartShell) or rs-shell may bring it back first, and a second explorer.exe would only open a folder window
     if !wait(20, || came_back(&before, &shells())) {
         settings::mark_autostart_done(); // or the new shell runs the startup programs again
