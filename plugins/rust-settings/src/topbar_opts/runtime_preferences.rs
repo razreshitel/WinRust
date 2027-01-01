@@ -23,7 +23,7 @@ pub(super) fn attention() -> u32 {
     read(Preference::Attention).unwrap_or_else(|| {
         let Some(dir) = appdata_dir() else { return 2; };
         match std::fs::read_to_string(dir.join("topbar-attention.txt")) {
-            Ok(text) => match text.trim_start_matches('\u{feff}').trim().parse::<u32>() { Ok(v @ 0..=2) => v, _ => 2 },
+            Ok(text) => text.trim_start_matches('\u{feff}').trim().parse::<u32>().ok().filter(|&v| v <= 2).unwrap_or(2),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
             Err(_) => 2,
         }
