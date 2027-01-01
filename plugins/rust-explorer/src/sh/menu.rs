@@ -337,6 +337,31 @@ mod menu_hang_tests {
     }
 
     #[test]
+    fn mixed_desktop_shortcuts_keep_link_paths_and_move_preference() {
+        use std::fs;
+        use super::super::{clip::{preferred_drop_effect, set_preference}, drop_util::{hdrop_paths, write_shortcut}};
+        use windows::Win32::System::{Com::IDataObject, Ole::DROPEFFECT_MOVE};
+        super::super::init();
+        let root = std::env::temp_dir().join(format!("rx-mixed-link-{}", std::process::id()));
+        let paths = [root.join("user").join("same.lnk"), root.join("public").join("same.lnk")];
+        for (i, path) in paths.iter().enumerate() {
+            let target = root.join(format!("target-{i}"));
+            fs::create_dir_all(&target).unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            write_shortcut(&target, "", path.clone()).unwrap();
+        }
+        let real = |v: &[PathBuf]| { let mut v: Vec<_> = v.iter().map(|p| fs::canonicalize(p).unwrap()).collect(); v.sort(); v };
+        let want = real(&paths);
+        for desktop in [true, false] {
+            let data: IDataObject = unsafe { selection_ui(HWND::default(), &paths, desktop).unwrap() };
+            assert_eq!(real(&hdrop_paths(&data).unwrap()), want, "desktop={desktop}: transfer the links, not targets");
+            set_preference(&data, DROPEFFECT_MOVE.0).unwrap();
+            assert_eq!(preferred_drop_effect(&data), Some(DROPEFFECT_MOVE.0));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn plain_command_filter_skips_submenus_separators_and_owner_draw() {
         assert!(is_plain_command(MFT_STRING.0, false, 42));
         assert!(!is_plain_command(MFT_STRING.0, true, 42));
