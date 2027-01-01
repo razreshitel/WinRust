@@ -68,20 +68,18 @@ impl GroupClickMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupClickResult {
     Handled,
-    Default,
     ShowChooser,
 }
 
-pub(crate) fn repeat_group_menu<T: Copy + PartialEq>(
+pub(crate) fn group_chooser_requested<T: Copy + PartialEq>(
     mode: Option<GroupClickMode>,
     wins: &[T],
     active_fg: Option<T>,
-    default_cycles: bool,
-    enabled: bool,
+    repeat_enabled: bool,
 ) -> bool {
-    enabled && wins.len() > 1
-        && (mode == Some(GroupClickMode::Cycle) || (mode.is_none() && default_cycles))
-        && active_fg.is_some_and(|w| wins.contains(&w))
+    wins.len() > 1 && (mode.is_none() || (repeat_enabled
+        && mode == Some(GroupClickMode::Cycle)
+        && active_fg.is_some_and(|w| wins.contains(&w))))
 }
 
 pub(crate) fn group_chooser_needs_menu(previews: bool, show_preview: impl FnOnce() -> bool) -> bool {
@@ -131,17 +129,15 @@ mod repeat_tests {
     #[test]
     fn repeat_click_chooser_preserves_first_click_and_minimize() {
         let wins = [1, 2, 3];
-        for default_cycles in [false, true] {
-            for mode in [None, Some(GroupClickMode::Cycle), Some(GroupClickMode::Minimize)] {
-                for enabled in [false, true] {
-                    let expected = enabled && (mode == Some(GroupClickMode::Cycle)
-                        || (mode.is_none() && default_cycles));
-                    assert_eq!(repeat_group_menu(mode, &wins, Some(2), default_cycles, enabled), expected);
-                    assert!(!repeat_group_menu(mode, &wins, None, default_cycles, enabled));
-                    assert!(!repeat_group_menu(mode, &wins, Some(4), default_cycles, enabled));
-                    assert!(!repeat_group_menu(mode, &[1], Some(1), default_cycles, enabled));
-                    assert!(!repeat_group_menu(mode, &[], Some(1), default_cycles, enabled));
-                }
+        for mode in [None, Some(GroupClickMode::Cycle), Some(GroupClickMode::Minimize)] {
+            for enabled in [false, true] {
+                let expected = mode.is_none() || (enabled && mode == Some(GroupClickMode::Cycle));
+                // Both bars use this decision: default always opens the chooser, while Cycle only opens it on repeat.
+                assert_eq!(group_chooser_requested(mode, &wins, Some(2), enabled), expected);
+                assert_eq!(group_chooser_requested(mode, &wins, None, enabled), mode.is_none());
+                assert_eq!(group_chooser_requested(mode, &wins, Some(4), enabled), mode.is_none());
+                assert!(!group_chooser_requested(mode, &[1], Some(1), enabled));
+                assert!(!group_chooser_requested(mode, &[], Some(1), enabled));
             }
         }
         assert_eq!(group_click_action(GroupClickMode::Cycle, &wins, Some(2), Some(2)),

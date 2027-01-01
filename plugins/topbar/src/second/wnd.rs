@@ -64,7 +64,7 @@ pub(super) unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
                 WM_LBUTTONDOWN if wins.len() > 1 => {
                     use crate::grouping::GroupClickResult::*;
                     clear_toggle();
-                    match crate::click_group(&wins, true) {
+                    match crate::click_group(&wins) {
                         ShowChooser => {
                             let cx = at_monitor(hwnd, || {
                                 let center = if crate::mac_dock() { dock::button_cx(hwnd, i) } else { button_cx(hwnd, i) };
@@ -76,11 +76,6 @@ pub(super) unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
                             });
                             if crate::grouping::group_chooser_needs_menu(crate::opt(crate::Opt::MenuClick) == 0, || crate::thumbs::show_preview_on(hwnd, i, cx, wins)) {
                                 app_menu_on(hwnd, i, Some((cx, hwnd, at_top())));
-                            }
-                        }
-                        Default => {
-                            if let Some(w) = crate::buttons::next_in_group(&wins, GetForegroundWindow()) {
-                                here::bring_here(w);
                             }
                         }
                         Handled => {}

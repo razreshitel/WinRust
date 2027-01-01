@@ -248,22 +248,22 @@ pub(super) unsafe fn last_active_in(wins: &[HWND], fg: Option<HWND>) -> Option<H
     alt_order::switcher_order(&with_topmost, fg).into_iter().next()
 }
 
-pub(crate) unsafe fn click_group(wins: &[HWND], default_cycles: bool) -> grouping::GroupClickResult {
+pub(crate) unsafe fn click_group(wins: &[HWND]) -> grouping::GroupClickResult {
     use grouping::GroupClickResult::*;
     let mode = grouping::GroupClickMode::from_opt(opt(Opt::GroupClick));
     let fg = GetForegroundWindow();
     let fg_opt = (!fg.is_null()).then_some(fg);
     let active_fg = fg_opt.filter(|&w| !needs_restore(w));
-    if grouping::repeat_group_menu(mode, wins, active_fg, default_cycles, opt(Opt::NoRepeatGroupMenu) == 0) {
+    if grouping::group_chooser_requested(mode, wins, active_fg, opt(Opt::NoRepeatGroupMenu) == 0) {
         return ShowChooser;
     }
-    let Some(mode) = mode else { return Default; };
+    let Some(mode) = mode else { return ShowChooser; };
     let last = last_active_in(wins, fg_opt);
     // Follow preview order.
     let mut ordered: Vec<HWND> = wins.to_vec();
     crate::buttons::in_seen_order(&mut ordered);
     match grouping::group_click_action(mode, &ordered, active_fg, last) {
-        None => Default,
+        None => ShowChooser,
         Some(grouping::GroupClickAction::Minimize(w)) if !here::away(w) => {
             minimize(w);
             Handled
