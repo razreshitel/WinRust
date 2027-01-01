@@ -1,0 +1,51 @@
+name: isolated startup trace self-test
+on:
+  push:
+    branches: [alex/ci-startup-selftest-f90762a7]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'razreshitel/WinRust' && github.ref == 'refs/heads/alex/ci-startup-selftest-f90762a7'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f90762a7d2658a301fe59affa7eabe6c5c639862
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact self-test revision
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'f90762a7d2658a301fe59affa7eabe6c5c639862') { throw 'Unexpected revision' }
+          if ((git rev-parse HEAD^) -ne '82327d7b6e3256256e3e0e309f14af4e1f9b16a0') { throw 'Unexpected base' }
+      - name: Check diagnostic feature
+        shell: pwsh
+        run: |
+          cargo clippy --locked -p topbar --features startup-trace --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p topbar --features startup-trace
+      - name: Build standalone diagnostic binary
+        shell: pwsh
+        run: cargo build --release --locked -p topbar --features startup-trace
+      - name: Exercise standalone self-test without shell
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target/release/topbar.exe -ArgumentList '--startup-trace-self-test' -WindowStyle Hidden -PassThru -Wait
+          Write-Host "Self-test exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'Self-test failed on Windows runner' }
+          if (Get-Process topbar -ErrorAction SilentlyContinue) { throw 'Self-test left a shell process running' }
+          if (Get-ChildItem -LiteralPath $env:APPDATA -Filter "topbar-startup-selftest-$($p.Id).*") { throw 'Self-test left files' }
+      - name: Record binary hash
+        shell: pwsh
+        run: Get-FileHash target/release/topbar.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: startup-selftest-f90762a7-windows-x64
+          path: target/release/topbar.exe
+          if-no-files-found: error
+          retention-days: 7
