@@ -104,17 +104,40 @@ struct Agg {
     dirs_seen: AtomicUsize,
     max_dirs: Option<usize>,
     aborted: AtomicBool,
+    spill: bool,
 }
 
-/// The jobs of the folder-size walkers: one folder row to start, or a bundle of directories a busy walker handed over.
+struct RootWork { flight: Flight, hw: usize, dir: Arc<PathBuf>, max_dirs: Option<usize>, use_index: bool }
+
+/// Normal work can spill across the pool; an explicitly requested HDD root is serialized and never spills.
 enum Job {
-    Root { flight: Flight, hw: usize, dir: Arc<PathBuf>, max_dirs: Option<usize>, use_index: bool },
+    Root(RootWork),
+    HddRoot(RootWork),
     Chunk { agg: Arc<Agg>, dirs: Vec<Vec<u16>> },
 }
 
-struct WorkQueue { roots: VecDeque<Job>, chunks: VecDeque<Job>, idle: usize }
+struct WorkQueue { roots: VecDeque<Job>, chunks: VecDeque<Job>, hdd: VecDeque<Job>, hdd_active: bool, idle: usize }
+
+impl WorkQueue {
+    fn take(&mut self) -> Option<Job> {
+        if let Some(job) = self.chunks.pop_front().or_else(|| self.roots.pop_front()) { return Some(job); }
+        if self.hdd_active { return None; }
+        let job = self.hdd.pop_front()?;
+        self.hdd_active = true;
+        Some(job)
+    }
+}
 
 struct Pool { q: Mutex<WorkQueue>, cv: Condvar }
+
+/// Release the single mechanical-disk slot on cancellation, completion, or an unwinding worker.
+struct HddPermit(Arc<Pool>);
+impl Drop for HddPermit {
+    fn drop(&mut self) {
+        if let Ok(mut q) = self.0.q.lock() { q.hdd_active = false; }
+        self.0.cv.notify_all();
+    }
+}
 
 /// A walker with this many directories in hand hands half of them to a free walker: one huge folder (Windows, WinSxS,
 /// Program Files) is shared by all four, while a small folder finishes in one go.
@@ -128,8 +151,8 @@ pub(crate) fn can_calc_folder_sizes(dir: &Path) -> bool {
 
 /// Fills the Size column of `items` `(name, time)` in `dir` with the selected strategy.
 /// `max_dirs` caps auto-walks so huge trees bail out blank instead of saturating disk I/O.
-/// The default walks with FindFirstFileEx (no MFT, no cache); a spinning HDD is skipped so walking folders does
-/// not saturate mechanical disks with recursive seeks.
+/// The default walks with FindFirstFileEx (no MFT, no cache). Automatic HDD walks are skipped; explicit manual
+/// HDD requests use one serialized, non-spilling background walker.
 pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max_dirs: Option<usize>) {
     // a running copy or delete job is using the disks: do not add folder-size walks on top of it
     if items.is_empty() || !can_calc_folder_sizes(&dir) { return; }
@@ -144,7 +167,7 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
     if jobs::busy() { return; }
     static DIRSIZE_POOL: OnceLock<Arc<Pool>> = OnceLock::new();
     let pool = DIRSIZE_POOL.get_or_init(|| {
-        let pool = Arc::new(Pool { q: Mutex::new(WorkQueue { roots: VecDeque::new(), chunks: VecDeque::new(), idle: 0 }), cv: Condvar::new() });
+        let pool = Arc::new(Pool { q: Mutex::new(WorkQueue { roots: VecDeque::new(), chunks: VecDeque::new(), hdd: VecDeque::new(), hdd_active: false, idle: 0 }), cv: Condvar::new() });
         for _ in 0..4 {
             let pool = pool.clone();
             std::thread::spawn(move || {
@@ -154,7 +177,7 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
                     let job = {
                         let Ok(mut q) = pool.q.lock() else { break };
                         loop {
-                            if let Some(job) = q.chunks.pop_front().or_else(|| q.roots.pop_front()) {
+                            if let Some(job) = q.take() {
                                 break job;
                             }
                             q.idle += 1;
@@ -164,31 +187,35 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
                     };
                     let mut budget = 32;
                     match job {
-                        Job::Root { flight, hw, dir, max_dirs, use_index } => {
-                            if dir_size_era() != flight.era { continue; }
-                            let folder = dir.join(&flight.name);
-                            if use_index {
+                        Job::Root(root) => {
+                            if dir_size_era() != root.flight.era { continue; }
+                            let folder = root.dir.join(&root.flight.name);
+                            if root.use_index {
                                 if !walkable(&folder) { continue; }
                                 if let Some(size) = lookup_size(&folder) {
-                                    if dir_size_era() != flight.era { continue; }
-                                    post_size(flight.era, hw, &flight.name, flight.time, size);
+                                    if dir_size_era() != root.flight.era { continue; }
+                                    post_size(root.flight.era, root.hw, &root.flight.name, root.flight.time, size);
                                     continue;
                                 }
                             }
-                            // An unavailable or incomplete index must never trigger a whole-drive walk.
-                            if !allow_walk(&dir, flight.capped) { continue; }
-                            // Probing the volume can block. Keep it off the UI thread and skip HDDs before stat-ing subfolders.
-                            if jobs::seek_penalty(&dir) { continue; }
-                            if !use_index && !walkable(&folder) { continue; }
-                            let era = flight.era;
-                            let (bytes, subs) = match scan_dir(&wide_path(&folder), &mut budget, &|| dir_size_era() != era) {
-                                Listed::Ok(bytes, subs) => (bytes, subs),
-                                _ => continue,
-                            };
-                            let dirs_seen = AtomicUsize::new(1);
-                            if !dir_count_within_limit(&dirs_seen, subs.len(), max_dirs) { continue; }
-                            let agg = Arc::new(Agg { flight, hw, total: AtomicU64::new(bytes), remaining: AtomicUsize::new(1), dirs_seen, max_dirs, aborted: AtomicBool::new(false) });
-                            walk(&pool, &agg, subs, &mut budget);
+                            // An automatic drive-root index miss must never trigger a whole-drive walk.
+                            if !allow_walk(&root.dir, root.flight.capped) { continue; }
+                            // Volume probes are on the worker. Automatic HDD requests still stop here.
+                            match walk_route(jobs::seek_penalty(&root.dir), root.flight.capped) {
+                                WalkRoute::Skip => continue,
+                                WalkRoute::SerialHdd => {
+                                    if let Ok(mut q) = pool.q.lock() { q.hdd.push_back(Job::HddRoot(root)); }
+                                    pool.cv.notify_one();
+                                    continue;
+                                }
+                                WalkRoute::Normal => start_root(&pool, root, &folder, true, &mut budget),
+                            }
+                        }
+                        Job::HddRoot(root) => {
+                            let _permit = HddPermit(pool.clone());
+                            if dir_size_era() != root.flight.era || jobs::busy() { continue; }
+                            let folder = root.dir.join(&root.flight.name);
+                            start_root(&pool, root, &folder, false, &mut budget);
                         }
                         Job::Chunk { agg, dirs } => {
                             if dir_size_era() != agg.flight.era || agg.aborted.load(Acquire) { continue; }
@@ -206,7 +233,7 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
     let mut queued = Vec::new();
     for (name, time) in items {
         if claim_inflight(era, &name, time, capped) {
-            queued.push(Job::Root { flight: Flight { era, name, time, capped }, hw: h as usize, dir: dir.clone(), max_dirs, use_index });
+            queued.push(Job::Root(RootWork { flight: Flight { era, name, time, capped }, hw: h as usize, dir: dir.clone(), max_dirs, use_index }));
         }
     }
     if queued.is_empty() { return; }
@@ -216,9 +243,34 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
     pool.cv.notify_all();
 }
 
-/// Walks the directories in `dirs` depth-first, spilling half only when another worker is idle and the chunk queue has room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkRoute { Normal, Skip, SerialHdd }
+fn walk_route(seek_penalty: bool, automatic: bool) -> WalkRoute {
+    match (seek_penalty, automatic) {
+        (false, _) => WalkRoute::Normal,
+        (true, true) => WalkRoute::Skip,
+        (true, false) => WalkRoute::SerialHdd,
+    }
+}
+
+fn start_root(pool: &Arc<Pool>, root: RootWork, folder: &Path, spill: bool, budget: &mut usize) {
+    let RootWork { flight, hw, max_dirs, .. } = root;
+    if !walkable(folder) { return; }
+    let era = flight.era;
+    let stale = || dir_size_era() != era || (!spill && jobs::busy());
+    let (bytes, subs) = match scan_dir(&wide_path(folder), budget, &stale) {
+        Listed::Ok(bytes, subs) => (bytes, subs),
+        _ => return,
+    };
+    let dirs_seen = AtomicUsize::new(1);
+    if !dir_count_within_limit(&dirs_seen, subs.len(), max_dirs) { return; }
+    let agg = Arc::new(Agg { flight, hw, total: AtomicU64::new(bytes), remaining: AtomicUsize::new(1), dirs_seen, max_dirs, aborted: AtomicBool::new(false), spill });
+    walk(pool, &agg, subs, budget);
+}
+
+/// Walks depth-first. Only normal roots may spill work to another idle walker.
 fn walk(pool: &Arc<Pool>, agg: &Arc<Agg>, mut dirs: Vec<Vec<u16>>, budget: &mut usize) {
-    let stale = || dir_size_era() != agg.flight.era || agg.aborted.load(Acquire);
+    let stale = || dir_size_era() != agg.flight.era || agg.aborted.load(Acquire) || (!agg.spill && jobs::busy());
     let mut bytes = 0u64;
     while let Some(dir) = dirs.pop() {
         match scan_dir(&dir, budget, &stale) {
@@ -231,7 +283,7 @@ fn walk(pool: &Arc<Pool>, agg: &Arc<Agg>, mut dirs: Vec<Vec<u16>>, budget: &mut 
                 }
                 bytes = bytes.saturating_add(n);
                 dirs.extend(subs);
-                if dirs.len() >= SPILL {
+                if agg.spill && dirs.len() >= SPILL {
                     let mut pushed = false;
                     if let Ok(mut q) = pool.q.lock() {
                         if can_spill(dirs.len(), q.idle, q.chunks.len()) {
@@ -284,6 +336,29 @@ fn matching_size(path: &std::path::Path, results: crate::everything::Results) ->
 mod index_tests {
     use super::*;
     use std::{env, fs, time::Duration};
+    #[test]
+    fn manual_hdd_is_serial_but_other_work_stays_eligible() {
+        assert_eq!(walk_route(true, true), WalkRoute::Skip);
+        assert_eq!(walk_route(true, false), WalkRoute::SerialHdd);
+        assert_eq!(walk_route(false, true), WalkRoute::Normal);
+        assert_eq!(walk_route(false, false), WalkRoute::Normal);
+        let root = || RootWork { flight: Flight { era: u32::MAX, name: "fixture".into(), time: 0, capped: false }, hw: 0, dir: Arc::new(PathBuf::from("fixture")), max_dirs: None, use_index: false };
+        let pool = Arc::new(Pool { q: Mutex::new(WorkQueue { roots: VecDeque::new(), chunks: VecDeque::new(), hdd: VecDeque::from([Job::HddRoot(root()), Job::HddRoot(root())]), hdd_active: false, idle: 0 }), cv: Condvar::new() });
+        assert!(matches!(pool.q.lock().unwrap().take(), Some(Job::HddRoot(_))));
+        let permit = HddPermit(pool.clone());
+        {
+            let mut q = pool.q.lock().unwrap();
+            assert!(q.take().is_none());
+            q.roots.push_back(Job::Root(root()));
+            assert!(matches!(q.take(), Some(Job::Root(_))));
+            assert!(q.take().is_none());
+        }
+        drop(permit);
+        assert!(matches!(pool.q.lock().unwrap().take(), Some(Job::HddRoot(_))));
+        drop(HddPermit(pool.clone()));
+        assert!(pool.q.lock().unwrap().take().is_none());
+    }
+
     #[test]
     fn automatic_root_index_misses_never_walk() {
         for root in [r"C:\", r"F:\"] {
