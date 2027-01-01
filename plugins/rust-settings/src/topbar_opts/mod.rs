@@ -315,7 +315,7 @@ mod tests {
         for &(id, filename, inv) in &flags {
             assert!(FLAGS.contains(&(id, filename, inv)));
             assert_eq!(FLAGS.iter().filter(|x| x.0 == id).count(), 1);
-            assert!(taskbar.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(i)) if *i == id))));
+            assert!(taskbar.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(i)) if usize::from(*i) == id))));
             assert_eq!(read_opt_in(&dir, filename), None);
             write_opt_in(&dir, filename, 1);
             assert_eq!(read_opt_in(&dir, filename), Some(1));
