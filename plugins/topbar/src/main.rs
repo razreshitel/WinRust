@@ -246,6 +246,12 @@ const WINX_KEYS: [&str; 22] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i",
 
 fn main() {
     winrust_common::launch::trust_env();
+    if std::env::args().nth(1).as_deref() == Some("--startup-trace-self-test") {
+        #[cfg(feature = "startup-trace")]
+        std::process::exit(startup_trace::self_test());
+        #[cfg(not(feature = "startup-trace"))]
+        std::process::exit(64);
+    }
     winrust_common::crash::log_panics("topbar");
     if elevate::run_child() {
         return;
