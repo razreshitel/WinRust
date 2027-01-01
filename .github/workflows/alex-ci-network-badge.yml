@@ -1,0 +1,35 @@
+name: validate network sidebar badge
+on:
+  push:
+    branches: [alex/ci-network-badge-fb58c008]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  settings:
+    if: github.repository == 'razreshitel/WinRust' && github.ref == 'refs/heads/alex/ci-network-badge-fb58c008'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fb58c0081c772f5cc6fd6d56e4b8a9a0e8198249
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact source and test Settings
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'fb58c0081c772f5cc6fd6d56e4b8a9a0e8198249') { throw 'Unexpected revision' }
+          git diff --check a19652a8..HEAD
+          python -X utf8 scripts/check-adr-lines.py --base a19652a8
+          if ($LASTEXITCODE) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -p rust-settings
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --locked --release -p rust-settings
+          if ($LASTEXITCODE) { exit 1 }
+          Get-FileHash target/release/rust-settings.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-network-badge
+          path: target/release/rust-settings.exe
+          if-no-files-found: error
