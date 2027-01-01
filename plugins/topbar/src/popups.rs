@@ -11,11 +11,8 @@ thread_local! {
     static TIP_OSD: Cell<Option<OsdKind>> = const { Cell::new(None) };
     static TIP_BTNS: RefCell<Vec<(RECT, shot::NoticeBtn)>> = const { RefCell::new(Vec::new()) }; // the notice's buttons and their rects
     static TIP_THUMB: RefCell<Option<(String, HBITMAP)>> = const { RefCell::new(None) }; // the notice's picture, loaded once per file
-    static TRAY_MENU_OWNER: Cell<u32> = const { Cell::new(0) };
-    static TRAY_MENU_UNTIL: Cell<u64> = const { Cell::new(0) }; // after a right click: whoever comes to the front until then shows the menu
     static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
     static FLY_OVER: Cell<(HWND, i32)> = const { Cell::new((null_mut(), 0)) }; // another monitor's bar the tray flyout was opened from, and its chevron's x
-    static FLY_PRESS: Cell<Option<FlyPress>> = const { Cell::new(None) };
     static FLY_SCALE: Cell<f32> = const { Cell::new(1.0) };
     static FHOT: Cell<i32> = const { Cell::new(-1) };
 }
@@ -27,16 +24,16 @@ mod notice;
 mod notice_draw;
 mod overflow;
 mod tip_wnd;
+mod tray_menu;
 mod vol_osd;
 
 use notice::thumb_drop;
 use notice_draw::notice_geo;
-use overflow::FlyPress;
 pub(crate) use bright_osd::{brightness_osd_read, note_brightness_level, poll_brightness_osd};
 pub(crate) use desk_osd::{show_desktop_osd, start_desktop_watch, stop_desktop_watch};
 pub(crate) use fly_wnd::{fly_proc, tray_flyout_on_bar, tray_flyout_on_primary, tray_foreground_changed};
 pub(crate) use notice::{pointer_on_tip, repaint_tip};
-pub(crate) use overflow::{fly_over, fly_px, fly_refresh, fly_toggle};
+pub(crate) use overflow::{fly_over, fly_px, fly_refresh, fly_toggle, overflow_icon_at};
 #[cfg(test)] pub(crate) use overflow::fly_dimensions;
 pub(crate) use tip_wnd::tip_proc;
 pub(crate) use vol_osd::{TIP_EX_STYLE, request_vol_osd, show_brightness_osd, show_vol_osd};

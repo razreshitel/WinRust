@@ -5,10 +5,6 @@ use super::wnd::{press_button, wins_here};
 use super::*;
 use crate::{BELL, TASKVIEW, VOL_I};
 
-thread_local! {
-    static HELD: RefCell<Option<(isize, String)>> = const { RefCell::new(None) }; // the tray icon pressed, and on which dock
-}
-
 /// The panel, menu or tray flyout a click here opened comes to this dock: the main dock's code opens it at the main one.
 unsafe fn bring_here(hwnd: HWND, h: i32, cx: i32) {
     match fly::open_kind() {
@@ -19,9 +15,9 @@ unsafe fn bring_here(hwnd: HWND, h: i32, cx: i32) {
     }
 }
 
-pub(super) unsafe fn press_at(hwnd: HWND, x: i32, msg: u32, wp: WPARAM) {
+pub(super) unsafe fn press_at(hwnd: HWND, x: i32, msg: u32, wp: WPARAM, lp: LPARAM) {
     let h = hit(hwnd, x);
-    HELD.set(None);
+    crate::tray::drag::cancel(hwnd);
     if h == NONE {
         if msg == WM_LBUTTONDOWN && fly::any_open() { fly::close(); }
         return;
@@ -31,20 +27,16 @@ pub(super) unsafe fn press_at(hwnd: HWND, x: i32, msg: u32, wp: WPARAM) {
         return press_button(hwnd, h, msg, wp);
     }
     // a tray icon's click waits for the release, as on the main dock
-    if let Some(key) = crate::tray_key(h).filter(|_| msg == WM_LBUTTONDOWN) {
+    if msg == WM_LBUTTONDOWN && GetAsyncKeyState(VK_CONTROL as i32) >= 0 && crate::tray::drag::begin_bar(hwnd, h, lp) {
         if fly::any_open() { fly::close(); }
-        return HELD.set(Some((hwnd as isize, key)));
+        return;
     }
     click(h, msg == WM_LBUTTONDOWN, msg == WM_MBUTTONDOWN);
     bring_here(hwnd, h, screen_x(hwnd, x));
 }
 
-pub(super) unsafe fn release_at(hwnd: HWND, x: i32) {
-    let Some((on, key)) = HELD.take() else { return };
-    let h = hit(hwnd, x);
-    if on == hwnd as isize && crate::tray_key(h).as_ref() == Some(&key) {
-        click(h, true, false);
-    }
+pub(super) unsafe fn release_at(hwnd: HWND, lp: LPARAM) {
+    crate::tray::drag::release(hwnd, lp);
 }
 
 pub(super) unsafe fn right_click(hwnd: HWND, x: i32) {

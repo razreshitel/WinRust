@@ -197,11 +197,14 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_SETTINGCHANGE if wp == 0x14 && crate::mac_dock() => _ = SetTimer(hwnd, dock::WALL_TIMER, 700, None), // the wallpaper, once it is on screen
         WM_DISPLAYCHANGE if crate::mac_dock() => dock::refresh(hwnd),
         WM_MOUSEWHEEL if crate::mac_dock() => dock_mouse::wheel(hwnd, wp, lp),
-        WM_LBUTTONUP if crate::mac_dock() => dock_mouse::release_at(hwnd, x),
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN if crate::mac_dock() => dock_mouse::press_at(hwnd, x, msg, wp),
+        WM_LBUTTONUP if crate::mac_dock() => dock_mouse::release_at(hwnd, lp),
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN if crate::mac_dock() => dock_mouse::press_at(hwnd, x, msg, wp, lp),
         WM_RBUTTONDOWN if crate::mac_dock() => dock_mouse::right_click(hwnd, x),
         WM_RBUTTONUP if crate::mac_dock() => {}
+        WM_TIMER if wp == crate::tray::drag::TIMER => crate::tray::drag::poll(hwnd),
+        WM_CAPTURECHANGED | WM_CANCELMODE if crate::mac_dock() => crate::tray::drag::cancel(hwnd),
         WM_MOUSEMOVE => {
+            if crate::tray::drag::track(hwnd, lp) { return 0; }
             if crate::dim::amount(hwnd) > 0 {
                 crate::dim::wake(BAR.load(Relaxed) as HWND);
             }

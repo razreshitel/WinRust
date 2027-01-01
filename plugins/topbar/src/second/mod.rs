@@ -138,6 +138,10 @@ pub(crate) fn bars() -> Vec<(HWND, [i32; 4])> {
     BARS.with_borrow(|b| b.clone())
 }
 
+pub(crate) unsafe fn tray_drag_hit(hwnd: HWND, x: i32) -> Option<i32> {
+    (crate::mac_dock() && is_bar(hwnd)).then(|| dock::hit(hwnd, x))
+}
+
 /// Whether `w` is the bar window of one of the other monitors.
 pub(crate) fn is_bar(w: HWND) -> bool {
     BARS.with_borrow(|b| b.iter().any(|&(h, _)| h == w))

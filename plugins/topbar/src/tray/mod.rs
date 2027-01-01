@@ -3,6 +3,7 @@ use super::*;
 
 pub(crate) mod appbar;
 mod delivery;
+pub(crate) mod drag;
 pub(super) mod hover;
 mod msg;
 mod proc;

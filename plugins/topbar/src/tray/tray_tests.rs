@@ -112,7 +112,7 @@ mod tray_cases {
         let shown = SHOWN.replace(None);
         unsafe {
             let w = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(), WS_POPUP | WS_VISIBLE,
-                -28000, -26000, 130, 96, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+                -28000, -26000, 330, 120, null_mut(), null_mut(), GetModuleHandleW(null()), null());
             assert!(!w.is_null());
             let cb = WM_APP + 17;
             let add = |exe, uid, hwnd| TAPPS.with_borrow_mut(|icons| {

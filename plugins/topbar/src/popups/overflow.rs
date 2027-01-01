@@ -3,26 +3,11 @@
 use super::*;
 use super::vol_osd::hint_font;
 
-#[derive(Clone, Copy)]
-pub(super) struct FlyPress { pub(super) owner: (HWND, u32, [u8; 16]), pub(super) origin: LPARAM, pub(super) dragged: bool }
-
-impl FlyPress {
-    pub(super) fn moved(self, lp: LPARAM) -> bool {
-        let xy = |v: LPARAM| (v as i16 as i32, (v >> 16) as i16 as i32);
-        let ((x, y), (x0, y0)) = (xy(lp), xy(self.origin));
-        self.dragged || (x - x0).abs().max((y - y0).abs()) >= fly_px(4)
-    }
-}
-
-pub(super) unsafe fn cancel_fly_press(hwnd: HWND) {
-    if FLY_PRESS.take().is_some() && GetCapture() == hwnd { ReleaseCapture(); }
-}
-
 pub(super) fn fly_hint(empty: bool) -> &'static str {
     if empty {
         t!("Больше значков нет", "No more icons", ar: "لا توجد أيقونات أخرى", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示", uk: "Більше значків немає", pl: "Brak kolejnych ikon")
     } else {
-        t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ar: "النقر الأوسط أو Ctrl+النقر: نقل إلى الشريط", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic\u{00A0}: déplacer vers la barre", tw: "按中鍵或 Ctrl+按一下：移至工作列", uk: "Середня кнопка або Ctrl+клік: на панель", de: "Mittlere Maustaste oder Strg+Klick: auf die Leiste verschieben", pl: "Środkowy przycisk lub Ctrl+kliknięcie: przenieś na pasek")
+        t!("Перетащите значок на панель или Ctrl+клик", "Drag an icon to the bar or Ctrl+click", ar: "اسحب أيقونة إلى الشريط أو انقر Ctrl", ja: "アイコンをバーにドラッグ、または Ctrl+クリック", pt: "Arraste o icone para a barra ou Ctrl+clique", zh: "拖动图标到栏或 Ctrl+点击", es: "Arrastra un icono a la barra o pulsa Ctrl+clic", fr: "Glissez une icone vers la barre ou Ctrl+clic", tr: "Simgeyi cubuga surukleyin veya Ctrl+tiklayin", tw: "拖曳圖示至工作列或 Ctrl+點擊", uk: "Перетягніть значок на панель або Ctrl+клік", de: "Symbol auf die Leiste ziehen oder Strg+Klick", pl: "Przeciagnij ikone na pasek lub Ctrl+klik")
     }
 }
 
@@ -143,7 +128,7 @@ pub(crate) unsafe fn fly_toggle() {
         super::fly_wnd::hide_tray_flyout(w);
         return;
     }
-    TRAY_MENU_OWNER.set(0);
+    super::tray_menu::clear(w);
     FHOT.set(-1);
     FLY_OVER.set((null_mut(), 0));
     let (x, y, fw, fh) = fly_layout(w, now_ms());
@@ -219,27 +204,7 @@ pub(super) fn fly_cell_at(lp: LPARAM, n: usize) -> i32 {
     if i < n as i32 { i } else { -1 }
 }
 
-pub(super) unsafe fn release_fly_press(hwnd: HWND, lp: LPARAM, press: FlyPress) {
-    if GetCapture() != hwnd { return; }
-    ReleaseCapture();
-    let hidden = over_idx();
-    let Some(&target) = hidden.get(fly_cell_at(lp, hidden.len()) as usize) else { return };
-    let owner = |t: &TIcon| (t.hwnd, t.uid, t.guid);
-    let moved = press.moved(lp);
-    if !moved {
-        let click = TAPPS.with_borrow(|icons| {
-            let t = &icons[target]; (owner(t) == press.owner).then_some((t.hwnd, t.uid, t.cb, t.ver))
-        });
-        if let Some(t) = click { tray_click(t, true); }
-    } else {
-        TAPPS.with_borrow(|icons| {
-            let Some(&source) = hidden.iter().find(|&&i| owner(&icons[i]) == press.owner) else { return };
-            let (from, to) = (&icons[source].overflow_key, &icons[target].overflow_key);
-            if from != to {
-                tray::drag_overflow(hidden.iter().map(|&i| icons[i].overflow_key.clone()), from, to);
-                InvalidateRect(hwnd, null(), 0);
-            }
-        });
-    }
+pub(crate) fn overflow_icon_at(pt: POINT, hidden: &[usize]) -> Option<usize> {
+    let lp = ((pt.x as u16 as usize) | ((pt.y as u16 as usize) << 16)) as LPARAM;
+    hidden.get(fly_cell_at(lp, hidden.len()) as usize).copied()
 }
-

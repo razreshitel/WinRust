@@ -16,11 +16,10 @@ pub(crate) unsafe fn tray_flyout_on_bar(bar: HWND) -> bool {
 
 pub(super) unsafe fn hide_tray_flyout(window: HWND) {
     let prev_bar = FLY_OVER.replace((null_mut(), 0)).0;
-    cancel_fly_press(window);
+    tray::drag::cancel(window);
     tray::hover::leave(window);
     FHOT.set(-1);
-    TRAY_MENU_OWNER.set(0);
-    TRAY_MENU_UNTIL.set(0);
+    super::tray_menu::clear(window);
     KillTimer(window, 1);
     ShowWindow(window, SW_HIDE);
     if prev_bar.is_null() { crate::fullscreen::keep_bar_awake(); } else { crate::second::keep_bar_awake(prev_bar); }
@@ -41,16 +40,10 @@ unsafe fn is_hidden_explorer_taskbar(w: HWND) -> bool {
 pub(crate) unsafe fn tray_foreground_changed(window: HWND, pid: u32) {
     let flyout = TRAYFLY.get();
     if window.is_null() { return; }
-    // some apps show their tray menu from a helper process, not the one that owns the icon (#1001)
-    let grace = pid != 0 && window != flyout && now_ms() < TRAY_MENU_UNTIL.get();
-    if grace {
-        TRAY_MENU_UNTIL.set(0);
-        TRAY_MENU_OWNER.set(pid);
-        return;
-    }
     let own_chrome = window == BAR.load(Relaxed) as HWND || second::is_bar(window) || window == HOST.get() || window == TIPWND.get() || window == thumbs::PVWND.get();
-    let same_owner = pid != 0 && pid == TRAY_MENU_OWNER.get();
-    if fullscreen::should_dismiss_tray_flyout(IsWindowVisible(flyout) != 0, window == flyout, own_chrome, is_hidden_explorer_taskbar(window), grace, same_owner) {
+    let ignored = window == flyout || own_chrome || is_hidden_explorer_taskbar(window);
+    if IsWindowVisible(flyout) != 0 && !ignored && super::tray_menu::holding(window, pid) { return; }
+    if fullscreen::should_dismiss_tray_flyout(IsWindowVisible(flyout) != 0, window == flyout, own_chrome, is_hidden_explorer_taskbar(window), false, false) {
         hide_tray_flyout(flyout);
     }
 }
@@ -117,15 +110,11 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
         WM_ERASEBKGND => 1,
         WM_MOUSEMOVE => {
             let n = fly_cell_at(lp, over_idx().len());
-            let dragging = if let Some(mut press) = FLY_PRESS.get() {
-                press.dragged = press.moved(lp);
-                FLY_PRESS.set(Some(press));
-                true
-            } else {
+            let dragging = tray::drag::track(hwnd, lp);
+            if !dragging {
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 TrackMouseEvent(&mut tme);
-                false
-            };
+            }
             if FHOT.replace(n) != n {
                 tray::hover::leave(hwnd);
                 if n >= 0 && !dragging {
@@ -143,14 +132,14 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             InvalidateRect(hwnd, null(), 0);
             0
         }
-        WM_CAPTURECHANGED | WM_CANCELMODE => { cancel_fly_press(hwnd); 0 }
+        WM_CAPTURECHANGED | WM_CANCELMODE => { tray::drag::cancel(hwnd); 0 }
         WM_LBUTTONUP => {
-            if let Some(press) = FLY_PRESS.take() { release_fly_press(hwnd, lp, press); }
+            tray::drag::release(hwnd, lp);
             0
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             tray::hover::leave(hwnd);
-            cancel_fly_press(hwnd);
+            tray::drag::cancel(hwnd);
             let hidden = over_idx();
             let cell = hidden.get(fly_cell_at(lp, hidden.len()) as usize).copied();
             if cell.is_none() && msg == WM_RBUTTONDOWN {
@@ -164,18 +153,14 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
                 });
                 // middle-click, or Ctrl+left for touchpads without a middle button
                 if msg == WM_MBUTTONDOWN || (msg == WM_LBUTTONDOWN && GetAsyncKeyState(VK_CONTROL as i32) < 0) {
+                    super::tray_menu::clear(hwnd);
                     toggle_shown(&key);
                     fly_refresh();
                 } else if msg == WM_LBUTTONDOWN {
-                    TRAY_MENU_OWNER.set(0);
-                    TRAY_MENU_UNTIL.set(0);
-                    SetCapture(hwnd);
-                    FLY_PRESS.set(Some(FlyPress { owner, origin: lp, dragged: false }));
+                    super::tray_menu::clear(hwnd);
+                    tray::drag::begin(hwnd, tray::drag::Zone::Overflow, i, lp, fly_px(4));
                 } else {
-                    let mut pid = 0;
-                    GetWindowThreadProcessId(owner.0, &mut pid);
-                    TRAY_MENU_OWNER.set(pid);
-                    TRAY_MENU_UNTIL.set(now_ms() + 700);
+                    super::tray_menu::start(hwnd, owner.0, lp);
                     tray_click((owner.0, owner.1, cb, ver), false);
                 }
             }
@@ -185,6 +170,8 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             hide_tray_flyout(hwnd);
             0
         }
+        WM_TIMER if wp == tray::drag::TIMER => { tray::drag::poll(hwnd); 0 }
+        WM_TIMER if wp == super::tray_menu::TIMER => { super::tray_menu::poll(hwnd); 0 }
         WM_TIMER => {
             let (_, x, y) = TF_ANIM.get();
             let e = tf_progress(0);
