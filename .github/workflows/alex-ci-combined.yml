@@ -1,0 +1,69 @@
+name: combined WinRust validation
+on:
+  push:
+    branches: [alex/ci-combined-70177240]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'razreshitel/WinRust' && github.ref == 'refs/heads/alex/ci-combined-70177240'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 70177240a5261546d2dd8c8a8f73a8c26dc4bf39
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact feature revision
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '70177240a5261546d2dd8c8a8f73a8c26dc4bf39') { throw 'Unexpected source revision' }
+      - name: Check translations and ADR
+        shell: pwsh
+        run: |
+          python -X utf8 scripts/check-zh-cn.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 scripts/check-zh-tw.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 scripts/check-adr-lines.py --base 4ab6e809
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check topbar
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -p topbar
+      - name: Check rust-settings
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -p rust-settings
+      - name: Check common
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -p winrust-common
+      - name: Check rust-search
+        shell: pwsh
+        working-directory: plugins/rust-search
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked
+      - name: Build topbar and rust-settings
+        shell: pwsh
+        run: cargo build --release --locked -p topbar -p rust-settings
+      - name: Build rs-launcher
+        shell: pwsh
+        working-directory: plugins/rust-search
+        run: cargo build --release --locked --bin rs-launcher
+      - name: Record binary hashes
+        shell: pwsh
+        run: |
+          Get-FileHash target/release/topbar.exe,target/release/rust-settings.exe,plugins/rust-search/target/release/rs-launcher.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-70177240-windows-x64
+          path: |
+            target/release/topbar.exe
+            target/release/rust-settings.exe
+            plugins/rust-search/target/release/rs-launcher.exe
+          if-no-files-found: error
+          retention-days: 7
