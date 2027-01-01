@@ -12,6 +12,12 @@ fn group_mark_index(windows: usize, foreground: usize) -> usize {
     else { (foreground * 2 + (windows - 1) / 2) / (windows - 1) }
 }
 
+fn shorten_group_dash(dash: i32, dot: i32) -> i32 {
+    // Nearest centered width.
+    let steps = ((dash * 7 - dot * 10 + 10).div_euclid(20)).max(1);
+    (dot + steps * 2).min(dash)
+}
+
 pub(crate) fn group_mark_ranges(center2: i32, available: i32, windows: usize, foreground: Option<usize>, dot: i32, gap: i32, dash: i32) -> [Option<(i32, i32)>; 3] {
     let count = windows.min(3);
     let mut ranges = [None; 3];
@@ -27,6 +33,7 @@ pub(crate) fn group_mark_ranges(center2: i32, available: i32, windows: usize, fo
     if n % 2 == 0 { gap = with_parity(gap, center2.rem_euclid(2), 0, max_gap); }
     let max_dash = available - (n - 1) * (dot + gap);
     let dash = with_parity(dash.clamp(dot, max_dash), dot.rem_euclid(2), dot, max_dash);
+    let dash = if count > 1 { shorten_group_dash(dash, dot) } else { dash };
     let selected = foreground.filter(|&i| i < windows).map(|i| group_mark_index(windows, i));
     let span = n * dot + (n - 1) * gap + selected.map_or(0, |_| dash - dot);
     let mut x = (center2 - span).div_euclid(2);
@@ -67,7 +74,7 @@ mod tests {
                     assert_eq!(ranges[0].0 + ranges.last().unwrap().1, center2);
                     let selected = group_mark_index(windows, foreground);
                     let (left, right) = ranges[selected];
-                    assert!(right - left >= 18);
+                    assert!(right - left >= if windows > 1 { 12 } else { 18 });
                     if ranges.len() > 1 {
                         assert!(ranges.iter().enumerate().all(|(i, &(l, r))| i == selected || r - l < right - left));
                     }
@@ -81,8 +88,41 @@ mod tests {
         for (windows, indices) in [(2, vec![0, 1]), (3, vec![0, 1, 2]), (4, vec![0, 1, 1, 2]), (5, vec![0, 1, 1, 2, 2])] {
             for (foreground, expected) in indices.into_iter().enumerate() {
                 let marks = group_mark_ranges(40, 36, windows, Some(foreground), 4, 2, 18);
-                assert_eq!(marks.iter().position(|r| r.is_some_and(|(l, r)| r - l >= 18)), Some(expected));
+                assert_eq!(marks.iter().position(|r| r.is_some_and(|(l, r)| r - l >= 12)), Some(expected));
                 assert_eq!(marks[0].unwrap().0 + marks[windows.min(3) - 1].unwrap().1, 40);
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_dash_is_seventy_percent_at_nearest_centered_width() {
+        for (old, dot, shortened) in [(6, 4, 6), (14, 4, 10), (18, 4, 12), (19, 5, 13), (24, 4, 16), (36, 8, 26)] {
+            assert_eq!(shorten_group_dash(old, dot), shortened);
+        }
+        for dot in 1..=8 {
+            for old in (dot..=48).step_by(2) {
+                let shorter = shorten_group_dash(old, dot);
+                assert_eq!(shorter % 2, dot % 2);
+                assert!(shorter <= old);
+                if old > dot { assert!(shorter > dot); }
+                if old * 7 >= (dot + 2) * 10 { assert!((shorter * 10 - old * 7).abs() <= 10); }
+            }
+        }
+        for center2 in [40, 41] {
+            for count in [2, 3] {
+                for fg in 0..count {
+                    let marks = group_mark_ranges(center2, 66, count, Some(fg), 4, 2, 18);
+                    let (l, r) = marks[fg].unwrap();
+                    let inactive = group_mark_ranges(center2, 66, count, None, 4, 2, 18);
+                    let (dl, dr) = inactive[0].unwrap();
+                    let dot = dr - dl;
+                    let old = with_parity(18, dot % 2, dot, 66);
+                    assert_eq!(r - l, shorten_group_dash(old, dot));
+                    assert_eq!(marks[0].unwrap().0 + marks[count - 1].unwrap().1, center2);
+                    for i in 0..count {
+                        if i != fg { let (l, r) = marks[i].unwrap(); assert_eq!(r - l, dot); }
+                    }
+                }
             }
         }
     }
