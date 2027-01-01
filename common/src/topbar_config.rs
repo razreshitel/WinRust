@@ -1,4 +1,5 @@
 //! Shared Topbar settings formats.
+use crate::t;
 use std::path::PathBuf;
 
 pub const SETTINGS_ACTION_MESSAGE: &str = "WinRustTopbarSettingsAction";
