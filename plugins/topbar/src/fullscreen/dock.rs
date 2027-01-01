@@ -153,7 +153,9 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     if sample_exclusive_on_fg(fg) { notify_ui::on_fullscreen(true); }
     let secondary_fs = second::update(hwnd);
     let revealed = bar_revealed();
-    let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
+    let raw_fs = fullscreen_now(hwnd);
+    let settled_fs = fs_settled(raw_fs);
+    let fs = hide_for_fullscreen(settled_fs, flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
     // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };
@@ -186,6 +188,8 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     }
     EDGE.set((watch, delay));
     let desk = !revealed && step_primary_autohide(fs, hides, keep, now, delay);
+    #[cfg(feature = "startup-trace")]
+    crate::startup_trace::fullscreen_sample(hwnd, fg, raw_fs, settled_fs, fs, secondary_fs, desk, hides, over);
     let changed = DESK_HIDE.swap(desk, Relaxed) != desk;
     if changed || should_reveal_autohide(desk, fs, BAR_P.get(), IsWindowVisible(hwnd) != 0, bar_sliding()) {
         bar_anim(hwnd);
