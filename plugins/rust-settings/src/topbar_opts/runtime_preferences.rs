@@ -30,21 +30,31 @@ pub(super) fn attention() -> u32 {
     })
 }
 
-pub(super) fn set_attention(value: u32) {
-    if write(Preference::Attention, value).is_none() {
-        if let Some(dir) = appdata_dir() { let _ = winrust_common::user_fs::write_atomic(dir.join("topbar-attention.txt"), value.to_string()); }
+pub(super) fn set_file(p: Preference, value: u32) {
+    let Some(name) = p.file_name().filter(|_| p.accepts(value)) else { return; };
+    if write(p, value).is_none() {
+        if let Some(dir) = appdata_dir() { let _ = winrust_common::user_fs::write_atomic(dir.join(name), value.to_string()); }
         reload_topbar(0);
     }
 }
+
+pub(super) fn boolean(p: Preference) -> Option<bool> {
+    if p.max_value() != 1 { return None; }
+    let file = p.file_name()?;
+    Some(read(p).unwrap_or_else(|| read_opt(file)) != 0)
+}
+
+pub(super) fn toggle_boolean(p: Preference) {
+    if let Some(on) = boolean(p) { set_file(p, u32::from(!on)); }
+}
+
+pub(super) fn set_attention(value: u32) { set_file(Preference::Attention, value); }
 
 pub(super) fn own_monitor() -> u32 {
     let v = read(Preference::OwnMonitor).unwrap_or_else(|| read_opt("topbar-own-monitor.txt"));
     if Preference::OwnMonitor.accepts(v) { v } else { 0 }
 }
 
-pub(super) fn set_own_monitor(value: u32) {
-    if !Preference::OwnMonitor.accepts(value) { return; }
-    if write(Preference::OwnMonitor, value).is_none() { write_opt("topbar-own-monitor.txt", value, 0); }
-}
+pub(super) fn set_own_monitor(value: u32) { set_file(Preference::OwnMonitor, value); }
 
 pub(super) fn drag() -> bool { read(Preference::DragPreviews).map_or_else(winrust_common::user_prefs::drag_previews, |v| v != 0) }

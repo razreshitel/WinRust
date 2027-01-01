@@ -220,6 +220,7 @@ pub(super) fn toggle_start_power_in(dir: &std::path::Path, power_id: u8) -> u32 
 }
 
 pub(super) fn flag_state(id: u8) -> Option<bool> {
+    if let Some(p) = winrust_common::topbar_config::RuntimePreference::modern_flag(id) { return runtime_preferences::boolean(p); }
     let on = match id {
         0 => read_opt("topbar-island.txt") != 0,
         1 => island_hud_on(),
@@ -248,6 +249,7 @@ pub(super) fn flag_state(id: u8) -> Option<bool> {
 }
 
 pub(crate) fn toggle_flag(id: u8) {
+    if let Some(p) = winrust_common::topbar_config::RuntimePreference::modern_flag(id) { runtime_preferences::toggle_boolean(p); return; }
     match id {
         tiler::FLAG => tiler::toggle(),
         tiler::RING_FLAG => tiler::toggle_ring(),

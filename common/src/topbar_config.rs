@@ -7,16 +7,29 @@ pub const PREFERENCE_MESSAGE: &str = "WinRustTopbarSetPreference";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
-pub enum RuntimePreference { Attention = 1, OwnMonitor = 2, DragPreviews = 3 }
+pub enum RuntimePreference { Attention = 1, OwnMonitor = 2, DragPreviews = 3, NoTrayLine = 4 }
 
 impl RuntimePreference {
-    pub const ALL: [Self; 3] = [Self::Attention, Self::OwnMonitor, Self::DragPreviews];
+    pub const ALL: [Self; 4] = [Self::Attention, Self::OwnMonitor, Self::DragPreviews, Self::NoTrayLine];
     pub fn from_id(id: usize) -> Option<Self> { Self::ALL.into_iter().find(|&p| p as usize == id) }
-    pub fn accepts(self, value: u32) -> bool { value <= if self == Self::DragPreviews { 1 } else { 2 } }
+    // Closed catalog: a new runtime preference requires an explicit bound, storage and apply effect.
+    pub fn max_value(self) -> u32 { match self {
+        Self::Attention | Self::OwnMonitor => 2,
+        Self::DragPreviews | Self::NoTrayLine => 1,
+    } }
+    pub fn accepts(self, value: u32) -> bool { value <= self.max_value() }
+    pub fn file_name(self) -> Option<&'static str> { match self {
+        Self::Attention => Some("topbar-attention.txt"),
+        Self::OwnMonitor => Some("topbar-own-monitor.txt"),
+        Self::NoTrayLine => Some("topbar-no-tray-line.txt"),
+        Self::DragPreviews => None,
+    } }
+    pub fn modern_flag(id: u8) -> Option<Self> { match id { 110 => Some(Self::NoTrayLine), _ => None } }
     pub fn property(self) -> &'static str { match self {
         Self::Attention => "WinRust.Topbar.AttentionMode",
         Self::OwnMonitor => "WinRust.Topbar.OwnMonitor",
         Self::DragPreviews => "WinRust.Topbar.DragPreviews",
+        Self::NoTrayLine => "WinRust.Topbar.NoTrayLine",
     } }
     pub fn decode(self, raw: usize) -> Option<u32> {
         let value = u32::try_from(raw.checked_sub(1)?).ok()?;
@@ -88,7 +101,7 @@ mod tests {
     fn runtime_preference_contract_rejects_invalid_values() {
         use RuntimePreference::*;
         for p in RuntimePreference::ALL {
-            for v in 0..=if p == DragPreviews { 1 } else { 2 } {
+            for v in 0..=p.max_value() {
                 assert_eq!(preference_request(p as usize, v as isize), Some((p, v)));
                 assert_eq!(p.decode(v as usize + 1), Some(v));
             }
@@ -97,12 +110,25 @@ mod tests {
             assert_eq!(preference_request(p as usize, -1), None);
         }
         assert_eq!(preference_request(0, 0), None);
-        assert_eq!(preference_request(4, 0), None);
+        assert_eq!(preference_request(5, 0), None);
+        assert_eq!(preference_request(NoTrayLine as usize, 1), Some((NoTrayLine, 1)));
+        assert_eq!(preference_request(NoTrayLine as usize, 2), None);
         assert_eq!(preference_request(OwnMonitor as usize, 2), Some((OwnMonitor, 2)));
         assert_eq!(preference_request(OwnMonitor as usize, 3), None);
         assert_eq!(OwnMonitor.decode(3), Some(2));
         assert_eq!(OwnMonitor.decode(4), None);
         assert_eq!(preference_request(DragPreviews as usize, 2), None);
+    }
+    #[test]
+    fn runtime_catalog_is_closed_and_unambiguous() {
+        let properties: std::collections::BTreeSet<_> = RuntimePreference::ALL.into_iter().map(RuntimePreference::property).collect();
+        let files: std::collections::BTreeSet<_> = RuntimePreference::ALL.into_iter().filter_map(RuntimePreference::file_name).collect();
+        assert_eq!(properties.len(), RuntimePreference::ALL.len());
+        assert_eq!(files.len(), 3);
+        assert_eq!(RuntimePreference::DragPreviews.file_name(), None);
+        assert_eq!(RuntimePreference::modern_flag(110), Some(RuntimePreference::NoTrayLine));
+        assert!((0..=u8::MAX).filter(|&id| id != 110).all(|id| RuntimePreference::modern_flag(id).is_none()));
+        for p in RuntimePreference::ALL { assert!(!p.accepts(p.max_value() + 1)); }
     }
     #[test]
     fn settings_actions_are_narrow() {

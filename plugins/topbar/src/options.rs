@@ -33,7 +33,7 @@ fn numeric_file_mode(o: Opt, read: std::io::Result<String>, previous: Option<u32
     if matches!(o, Opt::Attention) { return Some(attention_file_mode(read, previous)); }
     match read {
         Ok(s) => s.trim_start_matches('\u{feff}').trim().parse::<u32>().ok()
-            .filter(|&v| !matches!(o, Opt::OwnMonitor) || v <= 2).or(previous),
+            .filter(|&v| runtime_file_preference(o).is_none_or(|p| p.accepts(v))).or(previous),
         // Missing files intentionally mean defaults (reset/import); access failures must not erase a live preference.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => previous,
@@ -195,10 +195,15 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
     std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
 }
 
+fn runtime_file_preference(o: Opt) -> Option<i18n::topbar_config::RuntimePreference> {
+    use i18n::topbar_config::RuntimePreference::*;
+    Some(match o { Opt::Attention => Attention, Opt::OwnMonitor => OwnMonitor, Opt::NoTrayLine => NoTrayLine, _ => return None })
+}
+
 pub(crate) fn set_runtime_file_opt(o: Opt, v: u32) -> bool {
-    let valid = match o { Opt::Attention | Opt::OwnMonitor => v <= 2, _ => false };
-    if !valid { return false; }
-    let f = appdata_file(OPTS[o as usize].1);
+    let Some(p) = runtime_file_preference(o).filter(|p| p.accepts(v)) else { return false; };
+    let Some(name) = p.file_name() else { return false; };
+    let f = appdata_file(name);
     if winrust_common::user_fs::write_atomic(&f, v.to_string()).is_err() { return false; }
     opt_vals()[o as usize].store(v, Relaxed);
     let bar = BAR.load(Relaxed) as HWND;
@@ -212,7 +217,7 @@ pub(crate) fn set_runtime_file_opt(o: Opt, v: u32) -> bool {
 }
 
 pub(crate) fn set_opt(o: Opt, v: u32) {
-    if matches!(o, Opt::Attention | Opt::OwnMonitor) { let _ = set_runtime_file_opt(o, v); return; }
+    if runtime_file_preference(o).is_some() { let _ = set_runtime_file_opt(o, v); return; }
     // StartGrid moved into the typed shared Start preferences; keep this old entry point as a compatible writer.
     if matches!(o, Opt::StartGrid) {
         crate::start_prefs::set_grid(v != 0);
@@ -381,6 +386,13 @@ mod tests {
         assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("0".into()), Some(1)), Some(0));
         assert_eq!(numeric_file_mode(Opt::OwnMonitor, Err(ErrorKind::NotFound.into()), Some(1)), None);
         assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("\u{feff}1\r\n".into()), None), Some(1));
+        assert_eq!(numeric_file_mode(Opt::NoTrayLine, Ok("1".into()), None), Some(1));
+        assert_eq!(numeric_file_mode(Opt::NoTrayLine, Ok("2".into()), Some(1)), Some(1));
+        assert_eq!(numeric_file_mode(Opt::NoTrayLine, Ok("0".into()), Some(1)), Some(0));
+        assert_eq!(numeric_file_mode(Opt::NoTrayLine, Err(ErrorKind::NotFound.into()), Some(1)), None);
+        for (o, name) in OPTS {
+            if let Some(p) = runtime_file_preference(o) { assert_eq!(p.file_name(), Some(name)); }
+        }
     }
 
     #[test]
