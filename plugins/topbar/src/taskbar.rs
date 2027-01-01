@@ -31,6 +31,7 @@ thread_local! {
     static IN_WIN_EVENT: Cell<bool> = const { Cell::new(false) };
     static REG_EXP: Cell<(isize, u32)> = const { Cell::new((0, 0)) };
     static CACHE_EXP: Cell<(isize, u32)> = const { Cell::new((0, 0)) };
+    static STARTUP_PEEK_UNTIL: Cell<u64> = const { Cell::new(0) };
 }
 fn note_explorer_id(tray: HWND, id: (isize, u32)) {
     EXP_TRAY.set(tray); REG_EXP.set(id); CACHE_EXP.set(id);
@@ -86,7 +87,28 @@ unsafe fn sync_recheck_timer(bar: HWND, now: u64) {
     }
 }
 
+pub(super) unsafe fn begin_startup_rehide() {
+    STARTUP_PEEK_UNTIL.set(now_ms().saturating_add(STARTUP_PEEK_GRACE_MS));
+}
+
+unsafe fn startup_peek(t: HWND, now: u64) -> bool {
+    let until = STARTUP_PEEK_UNTIL.get();
+    if now >= until || IsWindowVisible(t) == 0 { return false; }
+    let monitor = MonitorFromWindow(t, MONITOR_DEFAULTTONEAREST);
+    let mut m: MONITORINFO = zeroed();
+    m.cbSize = size_of::<MONITORINFO>() as u32;
+    let mut w: RECT = zeroed();
+    if monitor.is_null() || GetMonitorInfoW(monitor, &mut m) == 0 || GetWindowRect(t, &mut w) == 0 { return false; }
+    let r = m.rcMonitor;
+    startup_peek_deferred(now, until, [w.left, w.top, w.right, w.bottom], [r.left, r.top, r.right, r.bottom])
+}
+
 unsafe fn reconcile_one_taskbar(t: HWND) {
+    let now = now_ms();
+    if startup_peek(t, now) {
+        REHIDE_SLOTS.with_borrow_mut(|slots| watch_startup_peek(slots, t as isize, now, STARTUP_PEEK_UNTIL.get()));
+        return;
+    }
     ask_state(t, ABS_AUTOHIDE as usize);
     if IsWindowVisible(t) != 0 { ShowWindow(t, SW_HIDE); }
     let hidden = IsWindowVisible(t) == 0;
@@ -98,6 +120,10 @@ unsafe fn reconcile_eligible_taskbars(bar: HWND, now: u64, allow_exhausted: bool
     let alive: Vec<HWND> = ours_to_hide().into_iter().filter(|&t| IsWindow(t) != 0).collect();
     REHIDE_SLOTS.with_borrow_mut(|slots| slots.retain(|k, _| alive.iter().any(|&t| t as isize == *k)));
     for t in alive {
+        if startup_peek(t, now) {
+            REHIDE_SLOTS.with_borrow_mut(|slots| watch_startup_peek(slots, t as isize, now, STARTUP_PEEK_UNTIL.get()));
+            continue;
+        }
         let vis = IsWindowVisible(t) != 0;
         let due = REHIDE_SLOTS.with_borrow(|slots| {
             let slot = slots.get(&(t as isize)).copied();
@@ -150,7 +176,13 @@ pub(super) unsafe fn on_taskbar_shown(w: HWND, bar: HWND) -> bool {
     let n = GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
     if !is_replaced_taskbar_class(&String::from_utf16_lossy(&cls[..n])) || !ours_to_hide().contains(&w) { return false; }
     sync_cache_identity();
-    if IsWindowVisible(w) == 0 { true } else { submit_async_rehide(w, bar, now_ms()).unwrap_or(true) }
+    let now = now_ms();
+    if startup_peek(w, now) {
+        REHIDE_SLOTS.with_borrow_mut(|slots| watch_startup_peek(slots, w as isize, now, STARTUP_PEEK_UNTIL.get()));
+        sync_recheck_timer(bar, now);
+        return true;
+    }
+    if IsWindowVisible(w) == 0 { true } else { submit_async_rehide(w, bar, now).unwrap_or(true) }
 }
 
 pub(super) unsafe fn set_state(hwnd: HWND, state: usize) {
@@ -255,10 +287,16 @@ unsafe fn run_hide_if_shown(allow_exhausted: bool) {
     let has_mode = has_mode_recheck();
     if hide_if_shown_mode(closing, in_win_event(), has_mode, false) == HideIfShownMode::DeferAsync {
         let (bar, now) = (BAR.load(Relaxed) as HWND, now_ms());
-        let visible: Vec<HWND> = ours_to_hide().into_iter().filter(|&t| IsWindowVisible(t) != 0).collect();
+        let visible: Vec<HWND> = ours_to_hide().into_iter().filter(|&t| {
+            if startup_peek(t, now) {
+                REHIDE_SLOTS.with_borrow_mut(|slots| watch_startup_peek(slots, t as isize, now, STARTUP_PEEK_UNTIL.get()));
+                return false;
+            }
+            IsWindowVisible(t) != 0
+        }).collect();
         for &t in &visible { let _ = submit_async_rehide(t, bar, now); }
-        if visible.is_empty() && has_mode {
-            REHIDE_SLOTS.with_borrow_mut(|slots| ensure_mode_recheck_due(slots, now));
+        if visible.is_empty() {
+            if has_mode { REHIDE_SLOTS.with_borrow_mut(|slots| ensure_mode_recheck_due(slots, now)); }
             sync_recheck_timer(bar, now);
         }
         return;

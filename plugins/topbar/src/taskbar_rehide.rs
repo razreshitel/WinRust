@@ -6,6 +6,7 @@ pub(crate) const REHIDE_WINDOW_MS: u64 = 1_000;
 pub(crate) const REHIDE_MAX_PER_WINDOW: u32 = 16;
 pub(crate) const REHIDE_DEDUPE_MS: u64 = 8;
 pub(crate) const REHIDE_RECHECK_MS: u64 = 50;
+pub(crate) const STARTUP_PEEK_GRACE_MS: u64 = 7_000;
 const REHIDE_BACKOFF_MS: [u64; 4] = [REHIDE_RECHECK_MS, 200, 500, 1_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +37,33 @@ pub(crate) fn is_replaced_taskbar_class(cls: &str) -> bool { matches!(cls, "Shel
 pub(crate) fn is_taskbar_show_event(ev: u32) -> bool { matches!(ev, 0x8002 | 0x8018) }
 pub(crate) fn rehide_backoff_delay(fail_count: u32) -> Option<u64> { REHIDE_BACKOFF_MS.get(fail_count as usize).copied() }
 pub(crate) fn explorer_identity_changed(prev: (isize, u32), cur: (isize, u32)) -> bool { cur.0 != 0 && cur.1 != 0 && prev != cur }
+
+pub(crate) fn startup_peek_deferred(now: u64, until: u64, w: [i32; 4], m: [i32; 4]) -> bool {
+    if now >= until || w[0] >= w[2] || w[1] >= w[3] || m[0] >= m[2] || m[1] >= m[3] {
+        return false;
+    }
+    let width = w[2].saturating_sub(w[0]);
+    let height = w[3].saturating_sub(w[1]);
+    let inside_w = w[2].min(m[2]).saturating_sub(w[0].max(m[0])).max(0);
+    let inside_h = w[3].min(m[3]).saturating_sub(w[1].max(m[1])).max(0);
+    const PEEK_PX: i32 = 4;
+    if width > height {
+        inside_w > PEEK_PX && inside_h <= PEEK_PX && (w[1] < m[1] || w[3] > m[3])
+    } else if height > width {
+        inside_h > PEEK_PX && inside_w <= PEEK_PX && (w[0] < m[0] || w[2] > m[2])
+    } else {
+        false
+    }
+}
+
+pub(crate) fn watch_startup_peek(slots: &mut HashMap<isize, RehideSlot>, hwnd: isize, now: u64, until: u64) {
+    if now >= until { return; }
+    let previous = slots.get(&hwnd).and_then(|s| s.recheck_due);
+    finish_reconcile_slot(slots, hwnd, true);
+    let s = slots.entry(hwnd).or_insert(RehideSlot { window_start: now, count: 0, in_flight_until: 0, retry_after: 0, recheck_due: None, fail_count: 0, mode_recheck: false });
+    let next = now.saturating_add(REHIDE_RECHECK_MS).min(until);
+    s.recheck_due = Some(previous.filter(|&due| due > now).unwrap_or(next).min(next));
+}
 
 pub(crate) fn place_mode(closing_or_restoring: bool, in_win_event: bool) -> PlaceMode {
     if closing_or_restoring { PlaceMode::Skip } else if in_win_event { PlaceMode::Defer } else { PlaceMode::Immediate }
@@ -172,6 +200,64 @@ pub(crate) fn ensure_mode_recheck_due(slots: &mut HashMap<isize, RehideSlot>, no
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_defers_only_auto_hidden_edge_slivers() {
+        let until = 1_000 + STARTUP_PEEK_GRACE_MS;
+        let m = [0, 0, 2048, 1152];
+        let peek = [0, 1150, 2048, 1198];
+        assert!(startup_peek_deferred(1_100, until, peek, m));
+        assert!(startup_peek_deferred(until - 1, until, peek, m));
+        assert!(!startup_peek_deferred(until, until, peek, m));
+        assert!(!startup_peek_deferred(1_100, 0, peek, m));
+        assert!(!startup_peek_deferred(1_100, until, [0, 1104, 2048, 1152], m));
+        assert!(!startup_peek_deferred(1_100, until, [0, 1147, 2048, 1195], m));
+        assert!(!startup_peek_deferred(1_100, until, [0, 1148, 2048, 1152], m));
+        assert!(!startup_peek_deferred(1_100, until, [2048, 1150, 4096, 1198], m));
+        assert!(!startup_peek_deferred(1_100, until, [0, 0, 0, 0], m));
+        assert!(!startup_peek_deferred(1_100, until, peek, [0, 0, 0, 0]));
+        assert!(startup_peek_deferred(1_100, until, [0, -46, 2048, 2], m));
+        assert!(startup_peek_deferred(1_100, until, [-46, 0, 2, 1152], m));
+        assert!(startup_peek_deferred(1_100, until, [2046, 0, 2094, 1152], m));
+        let dpi_scaled = [0, 0, 3840, 2160];
+        assert!(startup_peek_deferred(1_100, until, [0, 2156, 3840, 2248], dpi_scaled));
+        assert!(!startup_peek_deferred(1_100, until, [0, 2155, 3840, 2247], dpi_scaled));
+    }
+
+    #[test]
+    fn startup_defers_secondary_peek_but_not_expanded_native_bar() {
+        let m = [-1920, -1080, 0, 0];
+        let until = STARTUP_PEEK_GRACE_MS;
+        assert!(startup_peek_deferred(2_000, until, [-1920, -2, 0, 46], m));
+        assert!(!startup_peek_deferred(2_000, until, [-1920, -48, 0, 0], m));
+        assert!(startup_peek_deferred(2_000, until, [-1966, -1080, -1918, 0], m));
+        assert!(!startup_peek_deferred(until, until, [-1920, -2, 0, 46], m));
+    }
+
+    #[test]
+    fn startup_peek_watch_rechecks_expansion_without_postponing_or_extending_grace() {
+        let mut slots = HashMap::new();
+        watch_startup_peek(&mut slots, 11, 100, 300);
+        assert_eq!(earliest_recheck_due(&slots), Some(150));
+        watch_startup_peek(&mut slots, 11, 130, 300);
+        assert_eq!(earliest_recheck_due(&slots), Some(150));
+        assert!(should_reconcile_on_timer(slots.get(&11).copied(), 150, true));
+        watch_startup_peek(&mut slots, 11, 150, 300);
+        assert_eq!(earliest_recheck_due(&slots), Some(200));
+        watch_startup_peek(&mut slots, 11, 280, 300);
+        assert_eq!(earliest_recheck_due(&slots), Some(300));
+        watch_startup_peek(&mut slots, 11, 300, 300);
+        assert_eq!(earliest_recheck_due(&slots), Some(300));
+        assert!(should_reconcile_on_timer(slots.get(&11).copied(), 300, true));
+        finish_reconcile_slot(&mut slots, 11, true);
+        assert_eq!(earliest_recheck_due(&slots), None);
+        watch_startup_peek(&mut slots, 11, 300, 300);
+        assert_eq!(earliest_recheck_due(&slots), None);
+        watch_startup_peek(&mut slots, 11, 100, 300);
+        watch_startup_peek(&mut slots, 22, 120, 300);
+        finish_reconcile_slot(&mut slots, 11, true);
+        assert_eq!(earliest_recheck_due(&slots), Some(170));
+    }
 
     #[test]
     fn taskbar_class_event_and_identity_matching_are_exact() {
