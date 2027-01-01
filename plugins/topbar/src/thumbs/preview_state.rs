@@ -282,6 +282,8 @@ impl PreviewDrag {
         else { PreviewDragAction::Click }
     }
 
+    pub(super) fn displacement(&self, x: i32, y: i32) -> (i32, i32) { (x - self.start.0, y - self.start.1) }
+
     pub(super) unsafe fn valid(&self) -> bool {
         IsWindow(self.source) != 0 && GetForegroundWindow() == self.foreground
     }
@@ -343,8 +345,6 @@ pub(super) unsafe fn begin_drag(hwnd: HWND, x: i32, y: i32) {
         p.cards.get(k)?.window_hwnd()
     });
     if let Some(w) = source {
-        // Capture is optional.
         DRAG_CARD.set(Some(PreviewDrag::new(w, GetForegroundWindow(), x, y)));
-        SetCapture(hwnd);
     }
 }

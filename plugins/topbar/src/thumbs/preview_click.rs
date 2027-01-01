@@ -5,11 +5,13 @@ use super::preview_state::{DRAG_CARD, PV, PV_AWAY, PV_BAR, PV_HOLD, PreviewCard,
 use super::preview_wnd::layout_cards;
 use super::thumbbar;
 
-pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
-    if msg == WM_LBUTTONUP && let Some(drag) = DRAG_CARD.take() {
-        if GetCapture() == hwnd { ReleaseCapture(); }
-        let action = drag.finish(x, y, sc(4).max(1), drag.valid());
-        if action == PreviewDragAction::Cancel { return; }
+pub(super) unsafe fn finish_drag(hwnd: HWND, x: i32, y: i32, inside: bool) -> bool {
+    if let Some(drag) = DRAG_CARD.take() {
+        let action = drag.finish(x, y, sc(4).max(1), inside && drag.valid());
+        if action == PreviewDragAction::Cancel {
+            super::drag_animation::settle(hwnd, None, None);
+            return true;
+        }
         if let PreviewDragAction::Drop(source) = action {
             let (mut cards, mut btns, cx, to) = PV.with_borrow(|p| (p.cards.clone(), p.btns.clone(), p.cx, card_at(&p.rects, x, y)));
             let from = cards.iter().position(|c| c.window_hwnd() == Some(source));
@@ -17,11 +19,18 @@ pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
                 let b = btns.remove(f);
                 btns.insert(to.unwrap().min(btns.len()), b);
                 crate::buttons::order_previews(&cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>());
-                layout_cards(hwnd, cards, cx, btns);
+                super::drag_animation::settle(hwnd, to, Some((cards, btns, cx)));
+            } else {
+                super::drag_animation::settle(hwnd, None, None);
             }
-            return;
+            return true;
         }
     }
+    false
+}
+
+pub(super) unsafe fn release(hwnd: HWND, msg: u32, x: i32, y: i32) {
+    if msg == WM_LBUTTONUP && (super::drag_animation::up() || finish_drag(hwnd, x, y, true)) { return; }
     if msg == WM_LBUTTONUP && PV_HOLD.get() == PreviewHold::WaitingRelease {
         // a header click released over a card (e.g. top bar or multi-row grid) must not pick or close that window
         PV_HOLD.set(PreviewHold::Hover);

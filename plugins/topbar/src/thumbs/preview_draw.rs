@@ -145,11 +145,18 @@ pub(super) unsafe fn paint_pv(host: HWND, p: &PvState) {
             frame.opaque(sep, 0);
         }
     }
-    for (k, (card, c)) in p.cards.iter().zip(&p.rects).enumerate() {
+    let moving = super::drag_animation::paint_rects();
+    let rects = moving.as_ref().map_or(p.rects.as_slice(), |(r, _)| r.as_slice());
+    let mut order: Vec<_> = (0..p.cards.len()).collect();
+    if let Some((_, source)) = &moving {
+        if *source < order.len() { let source = order.remove(*source); order.push(source); }
+    }
+    for k in order {
+        let (card, c) = (&p.cards[k], &rects[k]);
         if !rects_intersect(inflate_rect(*c, pad), paint) {
             continue;
         }
-        let on = p.sel == Some(k);
+        let on = moving.as_ref().map_or(p.sel == Some(k), |(_, source)| *source == k);
         let inner = RECT { left: c.left + sc(2), top: c.top + sc(2), right: c.right - sc(2), bottom: c.bottom - sc(2) };
         if on {
             fill(mem, *c, pal().accent, sc(12));
