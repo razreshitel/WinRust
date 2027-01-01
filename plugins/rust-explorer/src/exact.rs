@@ -69,7 +69,9 @@ pub(crate) fn rename_in_place(from: &Path, name: &str) -> io::Result<String> {
     if !matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == name) { return Err(io::ErrorKind::InvalidInput.into()); }
     let to = from.with_file_name(name);
     if symlink_metadata(&to).is_ok() && !crate::jobs::is_itself(from, &to) { return Err(io::Error::from_raw_os_error(183)); } // ERROR_ALREADY_EXISTS
-    std::fs::rename(exact(from), exact(&to))?;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let (a, b) = (crate::jobs::long_path(from), crate::jobs::long_path(&to));
+    if unsafe { MoveFileW(a.as_ptr(), b.as_ptr()) } == 0 { return Err(io::Error::last_os_error()); }
     Ok(name.to_string())
 }
 

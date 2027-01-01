@@ -5,7 +5,6 @@ use super::walk::{Entry, free_name_beside, is_folder_link, path_inside, walk_in_
 use crate::exact as fs;
 use std::{path::{Path, PathBuf}, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}}};
 use winrust_common::{t, tf};
-use windows_sys::Win32::Foundation::ERROR_REQUEST_ABORTED;
 
 /// Outcome of a copy that did not fail: finished, cancelled and rolled back (see `rollback`), or a
 /// multi-item move cancelled during its final delete phase.
@@ -91,7 +90,53 @@ pub(super) fn changed_since_copy(src: &Path, copy: &Path) -> bool {
     if let (Ok(x), Ok(y)) = (a.modified(), b.modified()) {
         if x.duration_since(y).unwrap_or_else(|e| e.duration()) > std::time::Duration::from_secs(2) { return true; }
     }
-    !same_bytes(src, copy, a.len()).unwrap_or(false) // unreadable: keep it
+    !same_bytes(src, copy, a.len()).and_then(|same| if same { same_streams(src, copy) } else { Ok(false) }).unwrap_or(false)
+}
+
+fn named_streams(path: &Path) -> std::io::Result<std::collections::BTreeMap<Vec<u16>, u64>> {
+    use std::{io, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::{Foundation::{ERROR_HANDLE_EOF, INVALID_HANDLE_VALUE}, Storage::FileSystem::*};
+    let file = fs::File::open(path)?;
+    let mut flags = 0;
+    if unsafe { GetVolumeInformationByHandleW(file.as_raw_handle() as _, std::ptr::null_mut(), 0, std::ptr::null_mut(),
+        std::ptr::null_mut(), &mut flags, std::ptr::null_mut(), 0) } != 0 && flags & FILE_NAMED_STREAMS == 0 {
+        return Ok(Default::default());
+    }
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    let wide = long_path(path);
+    let find = unsafe { FindFirstStreamW(wide.as_ptr(), FindStreamInfoStandard, (&raw mut data).cast(), 0) };
+    if find == INVALID_HANDLE_VALUE {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) { Ok(Default::default()) } else { Err(e) };
+    }
+    let mut streams = std::collections::BTreeMap::new();
+    let result = loop {
+        let name = &data.cStreamName[..data.cStreamName.iter().position(|&c| c == 0).unwrap_or(data.cStreamName.len())];
+        if !name.iter().copied().eq("::$DATA".encode_utf16()) {
+            streams.insert(name.to_vec(), data.StreamSize as u64);
+        }
+        if unsafe { FindNextStreamW(find, (&raw mut data).cast()) } == 0 {
+            let e = io::Error::last_os_error();
+            break if e.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) { Ok(streams) } else { Err(e) };
+        }
+    };
+    unsafe { FindClose(find); }
+    result
+}
+
+fn same_streams(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let sa = named_streams(a)?;
+    if sa != named_streams(b)? { return Ok(false); }
+    let stream = |path: &Path, name: &[u16]| {
+        let mut p = fs::exact(path).as_os_str().to_owned();
+        p.push(OsString::from_wide(name));
+        PathBuf::from(p)
+    };
+    for (name, len) in sa {
+        if !same_bytes(&stream(a, &name), &stream(b, &name), len)? { return Ok(false); }
+    }
+    Ok(true)
 }
 
 fn same_bytes(a: &Path, b: &Path, len: u64) -> std::io::Result<bool> {
@@ -241,11 +286,7 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
                             p.total_bytes.fetch_sub(e.2.unwrap(), Relaxed);
                             p.total_files.fetch_sub(1, Relaxed);
                         }
-                        Err(err) if p.cancelled() => {
-                            // CopyFileEx stopped in the middle: no half file left behind. After any other error (the name
-                            // was already taken, say) the file there may be someone else's
-                            if err.raw_os_error() == Some(ERROR_REQUEST_ABORTED as i32) { let _ = fs::remove_file(&dst); }
-                        }
+                        Err(_) if p.cancelled() => (),
                         Err(err) => {
                             if fs::symlink_metadata(&dst).is_ok() { mutated.store(true, Relaxed); } // a partial file may remain
                             errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {err}", e.0.display()));
@@ -292,4 +333,25 @@ pub(super) fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progr
     Ok(Copied::Copies(tracker.finish(tops)))
     })();
     result.map_err(|MoveError { message, moved }| CopyError { message, invalidate_undo: mutated.load(Relaxed), moved })
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    #[test]
+    fn alternate_streams_must_match_before_source_deletion() {
+        let dir = std::env::temp_dir().join(format!("rx-stream-copy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::write(&a, "same").unwrap();
+        std::fs::write(&b, "same").unwrap();
+        let stream = |p: &Path| { let mut n = p.as_os_str().to_owned(); n.push(":fixture"); n };
+        std::fs::write(stream(&a), "new").unwrap();
+        std::fs::write(stream(&b), "old").unwrap();
+        assert!(changed_since_copy(&a, &b));
+        std::fs::write(stream(&b), "new").unwrap();
+        assert!(!changed_since_copy(&a, &b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
