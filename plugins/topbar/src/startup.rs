@@ -254,6 +254,8 @@ pub(super) fn run() {
         BAR.store(hwnd as isize, Relaxed);
         refresh_rtaskmgr_installed();
         touchpad::start(hwnd); // the three-finger swipes Explorer cannot do (or does with its own switcher) without its taskbar
+        #[cfg(feature = "startup-trace")]
+        crate::startup_trace::begin();
         i18n::shortcuts::allow_broadcast(hwnd as _); // the bar may run elevated, rust-shortcuts does not
         shared::let_users_write();
         hist::init(hwnd); popups::start_desktop_watch();

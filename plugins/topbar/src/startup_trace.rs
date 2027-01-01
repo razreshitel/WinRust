@@ -170,21 +170,43 @@ pub(crate) fn self_test() -> i32 {
     if winrust_common::user_fs::remove_file(&marker).is_err() { 17 } else { status }
 }
 
+fn trace_file(path: &Path) -> Option<File> {
+    let mut file = open_trace(path).ok()?;
+    if arm(&mut file) { debug("trace armed"); }
+    else { debug("trace header failed; retaining handle"); }
+    Some(file)
+}
+
+fn retry_file<T>(initial: Option<T>, mut open: impl FnMut() -> Option<T>, mut wait: impl FnMut(Duration)) -> Option<T> {
+    if initial.is_some() { return initial; }
+    for ms in [250, 750, 1500] {
+        wait(Duration::from_millis(ms));
+        if let Some(file) = open() { return Some(file); }
+    }
+    None
+}
+
+fn wait_until(window: Duration) {
+    let delay = START.get().map_or(window, |at| window.saturating_sub(at.elapsed()));
+    std::thread::sleep(delay);
+}
+
 pub(crate) fn begin() {
     if START.get().is_some() || !marker_check(&crate::appdata_file("topbar-startup-diagnostics.txt")) { return; }
-    let path = crate::appdata_file("topbar-startup-diagnostics.log");
-    let Ok(mut file) = open_trace(&path) else { return; };
-    if !arm(&mut file) { return; }
     if START.set(Instant::now()).is_err() { return; }
-    debug("trace armed");
-    let fallback = file.try_clone().ok();
+    let path = crate::appdata_file("topbar-startup-diagnostics.log");
+    let file = trace_file(&path);
+    let fallback = file.as_ref().and_then(|f| f.try_clone().ok());
     if std::thread::Builder::new().name("startup-trace".into()).spawn(move || {
-        std::thread::sleep(WINDOW + Duration::from_secs(1));
+        let Some(mut file) = retry_file(file, || trace_file(&path), std::thread::sleep) else {
+            debug("trace open retries exhausted");
+            return;
+        };
+        wait_until(WINDOW + Duration::from_secs(1));
         if let Err(e) = write_rows(&mut file, &ROWS, "startup") {
             let _ = writeln!(file, "trace startup write failed kind={:?}", e.kind());
         }
-        let wait = START.get().map_or(ACTIVATION_WINDOW, |at| ACTIVATION_WINDOW.saturating_sub(at.elapsed()));
-        std::thread::sleep(wait + Duration::from_secs(1));
+        wait_until(ACTIVATION_WINDOW + Duration::from_secs(1));
         if let Err(e) = write_rows(&mut file, &ACTIVATIONS, "activation") {
             let _ = writeln!(file, "trace activation write failed kind={:?}", e.kind());
         }
@@ -209,6 +231,24 @@ pub(crate) fn activation(args: Arguments<'_>) {
     if rows.len() < MAX_ACTIVATIONS {
         rows.push(format!("{:06} ms {args}", elapsed.as_millis()));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn trace_retries_are_bounded_and_skip_when_already_open() {
+    let mut delays = Vec::new();
+    let mut calls = 0;
+    let file = retry_file(None, || {
+        calls += 1;
+        (calls == 2).then_some(7)
+    }, |d| delays.push(d.as_millis()));
+    assert_eq!(file, Some(7));
+    assert_eq!(calls, 2);
+    assert_eq!(delays, [250, 750]);
+    delays.clear();
+    assert_eq!(retry_file(None::<i32>, || None, |d| delays.push(d.as_millis())), None);
+    assert_eq!(delays, [250, 750, 1500]);
+    assert_eq!(retry_file(Some(8), || panic!("unexpected open"), |_| panic!("unexpected wait")), Some(8));
 }
 
 #[cfg(test)]
