@@ -174,6 +174,7 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
         return;
     }
     opt_vals()[o as usize].store(v, Relaxed);
+    if matches!(o, Opt::AttentionToast) { attention::toasts::reset(); }
     if matches!(o, Opt::Attention | Opt::AttentionAllowlist) {
         if matches!(o, Opt::AttentionAllowlist) { attention::filter::reload(); }
         let bar = BAR.load(Relaxed) as HWND;

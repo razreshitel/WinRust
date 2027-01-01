@@ -246,12 +246,12 @@ pub(crate) fn flash_phase() -> bool { attention_mode().lit(FLASH_ON.get()) }
 
 /// Keep the bar up through both phases of a blink, only where the flashing button is shown.
 pub(crate) fn attention_on_bar(mon: isize) -> bool {
-    FLASH.with_borrow(|f| !f.is_empty()) && attention_mode() != attention::Mode::Off
+    attention_mode() != attention::Mode::Off
         && BTNS.with_borrow(|buttons| buttons.iter().any(|b| b.mon == mon && !b.wins.is_empty() && flashing_in(&b.wins)))
 }
 
 pub(crate) fn blink_pending() -> bool {
-    attention_mode().needs_timer(FLASH.with_borrow(|f| f.iter().any(|&w| attention::filter::allowed(w))))
+    attention_mode().needs_timer(FLASH.with_borrow(|f| f.iter().any(|&w| attention::filter::allowed(w))) || attention::toasts::any_pending())
 }
 
 pub(crate) unsafe fn redraw_attention(hwnd: HWND) {
@@ -285,6 +285,7 @@ pub(crate) unsafe fn pid_of(w: HWND) -> u32 {
 /// FlashWindowEx is hidden (closed to the tray), so it is not in the bar's window list, but the
 /// chat windows the app keeps open are (#129).
 pub(crate) fn flashing_in(wins: &[HWND]) -> bool {
+    if wins.iter().any(|&w| attention::toasts::pending_for(w)) { return true; }
     FLASH.with_borrow(|f| {
         f.iter().any(|&w| {
             if !attention::filter::allowed(w) { return false; }
@@ -298,6 +299,7 @@ pub(crate) fn flashing_in(wins: &[HWND]) -> bool {
 
 /// A tray icon (by index into TAPPS) flashes when its owning process has a flashing window.
 pub(crate) fn tray_flashing(ix: usize) -> bool {
+    if TAPPS.with_borrow(|t| t.get(ix).is_some_and(|t| attention::toasts::pending_for(t.hwnd))) { return true; }
     let pid = TAPPS.with_borrow(|t| t.get(ix).map_or(0, |ti| unsafe { pid_of(ti.hwnd) }));
     pid != 0 && FLASH.with_borrow(|f| f.iter().any(|&w| attention::filter::allowed(w) && unsafe { pid_of(w) } == pid))
 }

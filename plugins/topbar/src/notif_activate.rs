@@ -72,7 +72,7 @@ pub(crate) fn should_try_launch(has_any_window: bool, has_tray_match: bool) -> b
 #[derive(Clone)]
 struct TraySnap { hwnd: usize, uid: u32, cb: u32, ver: u32, pid: u32, key: String, tip: String }
 
-fn find_reg_exes(aumid: &str) -> Vec<String> {
+pub(crate) fn find_reg_exes(aumid: &str) -> Vec<String> {
     let (mut out, a) = (Vec::new(), aumid.trim());
     if a.is_empty() { return out; }
     for root in ["HKCU", "HKLM"] {

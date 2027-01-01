@@ -66,6 +66,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
                 // of the same process (WeChat flashes a hidden window, so opening the chat window never cleared it, #632).
                 let pid = pid_of(w);
                 FLASH.with_borrow_mut(|f| attention::remaining_flash(f, w, pid, |x| pid_of(x)));
+                attention::toasts::activated(w);
             }
             2 => FLASH.with_borrow_mut(|f| f.retain(|&x| x != w)), // destroyed
             _ => return 0,
@@ -283,6 +284,7 @@ unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     let clock_changed = settings::clock_format::reload();
     if clock_changed { clear_clock_prefs(); }
     let start_icon_changed = paint::start_icon::reload(); snap::reload_stick(); tiler::reload();
+    if diff(Opt::AttentionToast) { attention::toasts::reset(); }
     if diff(Opt::AttentionAllowlist) { attention::filter::reload(); }
     if diff(Opt::Attention) || diff(Opt::AttentionAllowlist) { PostMessageW(hwnd, ATTENTION_CHANGED, 0, 0); }
     if diff(Opt::DimIdle) || diff(Opt::DimStrength) || diff(Opt::DimDelay) { PostMessageW(hwnd, DIM_CHANGED, 0, 0); }

@@ -1,6 +1,7 @@
 //! Presentation of shell attention requests, independent of app-provided badges.
 use super::*;
 pub(crate) mod filter;
+pub(crate) mod toasts;
 
 /// Per-window attention flags of `wins` (`pids` parallel) for the preview cards. `all_pids` are the process ids of
 /// every window the bar lists on all its buttons and monitors; `flash` is the shell's attention list as
@@ -25,7 +26,10 @@ pub(crate) fn flashing_windows(wins: &[HWND]) -> Vec<bool> {
     let pids: Vec<u32> = wins.iter().map(|&w| unsafe { pid_of(w) }).collect();
     FLASH.with_borrow(|f| {
         let flash: Vec<(HWND, u32, bool)> = filter::visible_flash(f, filter::allowed).into_iter().map(|w| (w, unsafe { pid_of(w) }, unsafe { IsWindowVisible(w) } == 0)).collect();
-        window_flags(wins, &pids, &all_pids, &flash)
+        let mut flags = window_flags(wins, &pids, &all_pids, &flash);
+        let pending: Vec<_> = all.iter().filter(|&&w| toasts::pending_for(w)).copied().collect();
+        if pending.len() == 1 { for (i, &w) in wins.iter().enumerate() { flags[i] |= w == pending[0]; } }
+        flags
     })
 }
 

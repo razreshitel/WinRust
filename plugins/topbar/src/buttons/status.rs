@@ -161,6 +161,7 @@ pub(crate) fn refresh_status() {
                 notif::poll(pop);
             }
         }
+        if !should_poll_notifs(pop, mac_bell) && n % 4 == 1 { crate::attention::toasts::poll_metadata(); }
         lowbat::check(tray_vis || (up && shell_exp));
         // Back off during startup, then retry once a minute only if the tray is empty.
         if announce_due(n, TAPPS.with_borrow(|t| t.len())) {

@@ -203,9 +203,8 @@ pub(crate) unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, 
         DrawIconEx(dc, x + size - d, y + size - d, badge, d, d, 0, null_mut(), DI_NORMAL);
     } else if let Some(n) = discord_for(wins) {
         count_badge(dc, x, y, size, &discord::label(n));
-    } else if attention {
-        attention_dot(dc, x, y, size);
     }
+    if attention && (!badge.is_null() || discord_for(wins).is_none()) { attention_dot(dc, x, y, size); }
     progress::paint(dc, x, y, size, wins, false); // over the overlay icon, whose lower corner it shares
 }
 

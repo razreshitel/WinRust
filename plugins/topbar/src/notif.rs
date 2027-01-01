@@ -87,15 +87,17 @@ fn read(force_full: bool) -> (Option<Vec<Note>>, ReadStats) {
         Err(e) => { stats.read_err_hr = Some(e.code().0 as u32); return (None, stats); }
     };
     LAST_ACCESS_OK.store(ok, Relaxed);
-    if !ok { return (None, stats); }
+    if !ok { crate::attention::toasts::access_denied(); return (None, stats); }
     let all = match l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) {
         Ok(a) => a,
         Err(e) => { stats.read_err_hr = Some(e.code().0 as u32); return (None, stats); }
     };
     let mut live_ids = HashSet::new();
     let mut notes = Vec::new();
+    let mut attention_meta = Vec::new();
     let mut cache = NOTE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     for n in all {
+        if crate::attention::toasts::enabled() && let Some(meta) = crate::attention::toasts::metadata(&n) { attention_meta.push(meta); }
         stats.raw += 1;
         let Ok(id) = n.Id() else { stats.drop_err += 1; continue; };
         let ct = n.CreationTime().map(|dt| dt.UniversalTime).unwrap_or(0);
@@ -113,6 +115,7 @@ fn read(force_full: bool) -> (Option<Vec<Note>>, ReadStats) {
     }
     prune_note_cache(&mut cache, &live_ids);
     drop(cache);
+    crate::attention::toasts::observe(&attention_meta);
     if let Ok(fr) = FRESH.lock() { for n in fr.iter() { live_ids.insert(n.id); } }
     crate::notify_ui::prune_toast_meta(&live_ids);
     notes.reverse();
@@ -249,12 +252,14 @@ pub fn activate(id: u32) -> bool {
 }
 
 pub fn dismiss(id: u32) {
+    crate::attention::toasts::dismiss(id);
     if let Some(v) = LIST.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { v.retain(|n| n.id != id); }
     record_seen(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), &[id]);
     run(Some(Box::new(move |l| _ = l.RemoveNotification(id))), true);
 }
 
 pub fn clear() {
+    crate::attention::toasts::clear_all();
     let ids: Vec<u32> = LIST.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|v| v.drain(..).map(|n| n.id).collect()).unwrap_or_default();
     record_seen(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), &ids);
     run(Some(Box::new(move |l| {
