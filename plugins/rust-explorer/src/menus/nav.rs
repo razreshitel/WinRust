@@ -3,7 +3,29 @@ use super::{cmd_label, copy_path_label, more_label, open_cmd, open_label, open_t
 use crate::*;
 
 pub(crate) fn edit_pin(h: HWND, path: &Path, action: pins::Action) {
-    pins_saved(h, ui::save_pin(path, action), matches!(action, pins::Action::Pin));
+    let hw = h as isize;
+    let path = path.to_path_buf();
+    if let Err(e) = std::thread::Builder::new().name("rx-quick-access".into()).spawn(move || {
+        let saved = ui::save_pin(hw, &path, action);
+        if let Err((Ok(()), _)) = wm::QUICK_ACCESS.post(hw, (saved, action == pins::Action::Pin)) {
+            let message = pins::changed_msg();
+            if message != 0 { unsafe { PostMessageW(HWND_BROADCAST, message, 0, 0); } }
+        }
+    }) { pins_saved(h, Err(e), false); }
+}
+
+pub(crate) fn edit_favorite(h: HWND, path: &Path, add: bool) {
+    let hw = h as isize;
+    let path = path.to_path_buf();
+    if let Err(e) = std::thread::Builder::new().name("rx-home-favorite".into()).spawn(move || {
+        let result = sh::quick_access::pin_change(hw, &path, false, add).and_then(|verified| {
+            if verified { Ok(()) } else { Err(std::io::Error::other("Windows does not offer this Favorites action")) }
+        });
+        if let Err((Ok(()), _)) = wm::QUICK_ACCESS.post(hw, (result, false)) {
+            let message = pins::changed_msg();
+            if message != 0 { unsafe { PostMessageW(HWND_BROADCAST, message, 0, 0); } }
+        }
+    }) { pins_saved(h, Err(e), false); }
 }
 
 /// A Quick access pin dragged to place `to` of the list without it.
@@ -13,7 +35,7 @@ pub(crate) fn move_pin(h: HWND, path: &Path, to: usize) {
 
 /// After a change of the Quick access list: this pane and every other window show the new list, or the error.
 /// A folder just pinned to a folded Quick access unfolds it, so the new pin is seen.
-fn pins_saved(h: HWND, saved: std::io::Result<()>, unfold: bool) {
+pub(crate) fn pins_saved(h: HWND, saved: std::io::Result<()>, unfold: bool) {
     if let Err(e) = saved {
         warn(h, &tf!("Не удалось сохранить быстрый доступ: {}", "Couldn't save Quick access: {}", ar: "تعذر حفظ الوصول السريع: {}", ja: "クイック アクセスを保存できませんでした: {}", pt: "Não foi possível salvar o Acesso rápido: {}", zh: "无法保存快速访问：{}", es: "No se pudo guardar Acceso rápido: {}", tw: "無法儲存快速存取：{}", uk: "Не вдалося зберегти швидкий доступ: {}", fr: "Impossible d’enregistrer l’Accès rapide : {}", de: "Der Schnellzugriff konnte nicht gespeichert werden: {}", tr: "Hızlı erişim kaydedilemedi: {}", pl: "Nie udało się zapisać Szybkiego dostępu: {}", e));
         return;
@@ -24,6 +46,7 @@ fn pins_saved(h: HWND, saved: std::io::Result<()>, unfold: bool) {
     } else {
         ui::nav_refresh_pins();
     }
+    home::refresh_open(h);
     jump_list::refresh();
     let message = pins::changed_msg();
     if message != 0 { unsafe { PostMessageW(HWND_BROADCAST, message, h as usize, 0); } }
@@ -31,7 +54,7 @@ fn pins_saved(h: HWND, saved: std::io::Result<()>, unfold: bool) {
 
 /// The short menu for a row of the left pane: WinRust's own, so it shows at once; the Shell's long menu is one click away.
 /// Returns the picked id (0: none).
-fn quick_nav_menu(h: HWND, path: &Path, pinned: bool, onedrive: Option<(u32, &str)>, custom_terms: &[terminals::Entry], at: POINT) -> u32 {
+fn quick_nav_menu(h: HWND, path: &Path, pin: Option<pins::Action>, onedrive: Option<(u32, &str)>, custom_terms: &[terminals::Entry], at: POINT) -> u32 {
     let real = path.is_absolute(); // no This PC / Recycle Bin: those have no folder of their own
     let portable = sh::is_portable(&path.to_path_buf());
     unsafe {
@@ -39,7 +62,7 @@ fn quick_nav_menu(h: HWND, path: &Path, pinned: bool, onedrive: Option<(u32, &st
         let add = |id: u32, glyph: &'static str, label: &str| menu::item(m, id as usize, glyph, label, false);
         add(MENU_OPEN, "\u{E8E5}", open_label());
         if (real || portable || is_home(path)) && !desk() { add(MENU_OPEN_TAB, "\u{E8A9}", open_tab_label()); }
-        if pinned { add(MENU_PIN, "\u{E718}", pins::Action::Unpin.label()); }
+        if let Some(action) = pin { add(MENU_PIN, "\u{E718}", action.label()); }
         if let Some((id, label)) = onedrive { add(id, "\u{E753}", label); }
         let _spots = real.then(|| labels::append(m, path));
         menu::sep(m);
@@ -61,12 +84,12 @@ fn quick_nav_menu(h: HWND, path: &Path, pinned: bool, onedrive: Option<(u32, &st
 }
 
 /// The Shell's own long menu for a row of the left pane (Shift, "Show more options", or a disconnected pin).
-fn shell_nav_menu(h: HWND, path: &Path, pinned: bool, onedrive: Option<(u32, &str)>, custom_terms: &[terminals::Entry], at: POINT) -> windows::core::Result<sh::MenuChoice> {
+fn shell_nav_menu(h: HWND, path: &Path, pin: Option<pins::Action>, onedrive: Option<(u32, &str)>, custom_terms: &[terminals::Entry], at: POINT) -> windows::core::Result<sh::MenuChoice> {
     let paths = [path.to_path_buf()];
     let mut extra = vec![];
     // Windows' own item under "Send to" copies the whole folder there (#3818)
     if can_make_shortcuts(&paths, path) { extra.push((MENU_SHORTCUT_DESKTOP, send_to_desktop_label())); }
-    if pinned { extra.push((MENU_PIN, pins::Action::Unpin.label())); }
+    if let Some(action) = pin { extra.push((MENU_PIN, action.label())); }
     extra.extend(onedrive);
     if path.is_absolute() {
         for e in custom_terms { extra.push((e.id, e.terminal.label.as_str())); }
@@ -82,6 +105,7 @@ fn open_nav(h: HWND, path: &Path) {
 
 pub(crate) fn nav_menu(h: HWND, path: PathBuf, pinned_row: bool, row: usize, at: POINT) {
     if is_network(&path) { return; }
+    let pin = if pinned_row { Some(pins::Action::Unpin) } else { ui::pin_action(&path) };
     // the fixed OneDrive row can be hidden; Home's menu brings it back
     let onedrive = if !pinned_row && !ui::onedrive_hidden() && ui::onedrive().is_some_and(|p| p == path) {
         Some((MENU_HIDE_ONEDRIVE, t!("Скрыть из быстрого доступа", "Hide from Quick access", ar: "إخفاء من الوصول السريع", ja: "クイック アクセスから非表示にする", pt: "Ocultar do Acesso rápido", zh: "从快速访问中隐藏", es: "Ocultar de Acceso rápido", de: "Aus Schnellzugriff ausblenden", fr: "Masquer de l’accès rapide", tr: "Hızlı erişimden gizle", tw: "從快速存取隱藏", uk: "Приховати зі швидкого доступу", pl: "Ukryj w Szybkim dostępie")))
@@ -92,11 +116,11 @@ pub(crate) fn nav_menu(h: HWND, path: PathBuf, pinned_row: bool, row: usize, at:
     // The full menu at once (#1425) is for real folders: the Shell may have none for the other rows.
     let custom_terms = if path.is_absolute() { terminals::load_entries() } else { Vec::new() };
     let picked = if unsafe { GetKeyState(0x10) } < 0 || (path.is_absolute() && full_menu_marker().exists()) {
-        shell_nav_menu(h, &path, pinned_row, onedrive, &custom_terms, at)
+        shell_nav_menu(h, &path, pin, onedrive, &custom_terms, at)
     } else {
-        match quick_nav_menu(h, &path, pinned_row, onedrive, &custom_terms, at) {
+        match quick_nav_menu(h, &path, pin, onedrive, &custom_terms, at) {
             0 => return,
-            MENU_MORE => shell_nav_menu(h, &path, pinned_row, onedrive, &custom_terms, at),
+            MENU_MORE => shell_nav_menu(h, &path, pin, onedrive, &custom_terms, at),
             id => Ok(sh::MenuChoice::Custom(id)),
         }
     };
@@ -105,7 +129,7 @@ pub(crate) fn nav_menu(h: HWND, path: PathBuf, pinned_row: bool, row: usize, at:
         Ok(sh::MenuChoice::Custom(MENU_OPEN_TAB)) => tab_open(path.clone()),
         Ok(sh::MenuChoice::Custom(MENU_LABEL)) => labels::ask(h, &path, Some(at)),
         Ok(sh::MenuChoice::Custom(id)) if labels::is_color(id) => labels::pick(h, &path, id),
-        Ok(sh::MenuChoice::Custom(MENU_PIN)) => edit_pin(h, &path, pins::Action::Unpin),
+        Ok(sh::MenuChoice::Custom(MENU_PIN)) => if let Some(action) = pin { edit_pin(h, &path, action); },
         Ok(sh::MenuChoice::Custom(c @ (MENU_HIDE_ONEDRIVE | MENU_SHOW_ONEDRIVE))) => {
             if let Err(e) = ui::set_onedrive_hidden(c == MENU_HIDE_ONEDRIVE) {
                 warn(h, &tf!("Не удалось сохранить быстрый доступ: {}", "Couldn't save Quick access: {}", ar: "تعذر حفظ الوصول السريع: {}", ja: "クイック アクセスを保存できませんでした: {}", pt: "Não foi possível salvar o Acesso rápido: {}", zh: "无法保存快速访问：{}", es: "No se pudo guardar Acceso rápido: {}", tw: "無法儲存快速存取：{}", uk: "Не вдалося зберегти швидкий доступ: {}", fr: "Impossible d’enregistrer l’Accès rapide : {}", de: "Der Schnellzugriff konnte nicht gespeichert werden: {}", tr: "Hızlı erişim kaydedilemedi: {}", pl: "Nie udało się zapisać Szybkiego dostępu: {}", e));

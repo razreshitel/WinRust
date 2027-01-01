@@ -134,7 +134,7 @@ pub(super) fn shell_verb_is_read_only(verb: &str) -> bool {
     matches!(verb,
         "open" | "openas" | "openwith" | "opennew" | "opencontaining" | "explore" | "find" |
         "properties" | "copy" | "cut" | "copyaspath" | "print" | "printto" | "preview" | "share" |
-        "pintohome" | "unpinfromhome" | "pintostart" | "unpinfromstart" | "pin" | "unpin" |
+        "pintohome" | "unpinfromhome" | "pintohomefile" | "unpinfromhomefile" | "pintostart" | "unpinfromstart" | "pin" | "unpin" |
         "link" | "edit" | "play" | "browse" | "select" | "view" | "refresh" | "customize" | "tiles" | "window"
     )
 }
@@ -183,7 +183,7 @@ pub(super) unsafe fn insert_selection_extras<T: AsRef<str>>(cm: &IContextMenu, m
     for (id, text) in extra {
         match *id {
             crate::MENU_OPEN_TAB | crate::MENU_LOCATION | crate::MENU_LOCATION_WIN
-            | crate::MENU_PIN | crate::MENU_WALLPAPER => after_open.push((*id, text.as_ref())),
+            | crate::MENU_PIN | crate::MENU_FILE_FAVORITE | crate::MENU_WALLPAPER => after_open.push((*id, text.as_ref())),
             crate::MENU_RENAME => rename = Some((*id, text.as_ref())),
             _ => other.push((*id, text.as_ref())),
         }
@@ -216,6 +216,9 @@ pub(super) unsafe fn prepare_shell_menu<T: AsRef<str>>(cm: &IContextMenu, menu: 
     unsafe {
         if extra.iter().any(|(id, _)| *id == crate::MENU_LOCATION) { hide_shell_open_location(cm, menu); }
         if extra.iter().any(|(id, _)| *id == crate::MENU_PIN) { hide_shell_pins(cm, menu); }
+        if extra.iter().any(|(id, _)| *id == crate::MENU_FILE_FAVORITE) {
+            delete_verbs(cm, menu, |v| v.eq_ignore_ascii_case("pintohomefile") || v.eq_ignore_ascii_case("unpinfromhomefile"));
+        }
         hide_shell_start_pins(cm, menu);
         if at_bottom { insert_extra_items(menu, extra, true); } else { insert_selection_extras(cm, menu, extra); }
     }

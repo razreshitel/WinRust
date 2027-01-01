@@ -16,18 +16,21 @@ const MAX_ENTRIES: usize = 4096;
 
 /// Explorer's pinned folders in the order Explorer shows them. Never fails: unreadable or unknown
 /// files yield an empty list.
-pub fn pinned_folders() -> Vec<PathBuf> {
-    let Some(file) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(FILE)) else { return Vec::new(); };
-    let Ok(meta) = std::fs::metadata(&file) else { return Vec::new(); };
-    if !meta.is_file() || meta.len() > MAX_FILE { return Vec::new(); }
-    let Ok(bytes) = std::fs::read(&file) else { return Vec::new(); };
-    parse_file(&bytes)
+pub(crate) fn pinned_folders_checked() -> Option<Vec<PathBuf>> {
+    let file = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(FILE))?;
+    let meta = std::fs::metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE { return None; }
+    let bytes = std::fs::read(&file).ok()?;
+    parse_file_checked(&bytes)
 }
 
-fn parse_file(file: &[u8]) -> Vec<PathBuf> {
-    let Some(stream) = cfb_stream(file, "DestList") else { return Vec::new(); };
-    destlist_pins(&stream).into_iter().filter_map(|raw| resolve_pin(&raw)).collect()
+fn parse_file_checked(file: &[u8]) -> Option<Vec<PathBuf>> {
+    let stream = cfb_stream(file, "DestList")?;
+    destlist_pins_checked(&stream)?.into_iter().map(|raw| resolve_pin(&raw).and_then(|p| crate::pins::normalize(&p))).collect()
 }
+
+#[cfg(test)]
+fn parse_file(file: &[u8]) -> Vec<PathBuf> { parse_file_checked(file).unwrap_or_default() }
 
 /// A DestList path is either a real path (drive or UNC; shares are not checked) or a known folder.
 fn resolve_pin(raw: &str) -> Option<PathBuf> {
@@ -68,23 +71,26 @@ fn parse_guid(text: &str) -> Option<GUID> {
 
 /// Pinned entries of a `DestList` stream, ordered by their pin place (`pin_status >= 0`).
 /// Versions 1, 3, 4 and 6 are known; anything else is ignored.
-fn destlist_pins(stream: &[u8]) -> Vec<String> {
-    if stream.len() < 32 { return Vec::new(); }
-    let version = le_u32(stream, 0).unwrap();
-    if !matches!(version, 1 | 3 | 4 | 6) { return Vec::new(); }
-    let count = (le_u32(stream, 4).unwrap() as usize).min(MAX_ENTRIES);
+fn destlist_pins_checked(stream: &[u8]) -> Option<Vec<String>> {
+    if stream.len() < 32 { return None; }
+    let version = le_u32(stream, 0)?;
+    if !matches!(version, 1 | 3 | 4 | 6) { return None; }
+    let count = le_u32(stream, 4)? as usize;
+    if count > MAX_ENTRIES { return None; }
     let mut offset = 32usize;
     let mut pins: Vec<(i32, String)> = Vec::new();
     for _ in 0..count {
-        let Some(entry) = destlist_entry(stream, offset, version) else { break; };
+        let entry = destlist_entry(stream, offset, version)?;
         if entry.pin_status >= 0 { pins.push((entry.pin_status, entry.path)); }
-        if entry.len == 0 { break; }
-        let Some(next) = offset.checked_add(entry.len) else { break; };
-        offset = next;
+        if entry.len == 0 { return None; }
+        offset = offset.checked_add(entry.len)?;
     }
-    pins.sort_by_key(|(order, _)| *order); // stable: equal pin places keep the stream order
-    pins.into_iter().map(|(_, path)| path).collect()
+    pins.sort_by_key(|(order, _)| *order);
+    Some(pins.into_iter().map(|(_, path)| path).collect())
 }
+
+#[cfg(test)]
+fn destlist_pins(stream: &[u8]) -> Vec<String> { destlist_pins_checked(stream).unwrap_or_default() }
 
 struct DestEntry { pin_status: i32, path: String, len: usize }
 
@@ -291,6 +297,13 @@ mod tests {
     fn pinned_entries_come_out_in_pin_order_and_unpinned_ones_are_skipped() {
         let dl = destlist(6, &[(1, r"\\server\b"), (-1, r"C:\Recent"), (0, r"\\server\a")]);
         assert_eq!(destlist_pins(&dl), [r"\\server\a", r"\\server\b"]);
+    }
+
+    #[test]
+    fn a_partial_snapshot_is_not_authoritative() {
+        let mut dl = destlist(6, &[(0, r"C:\First"), (1, r"D:\Second")]);
+        dl.truncate(dl.len() - 3);
+        assert!(destlist_pins_checked(&dl).is_none());
     }
 
     #[test]

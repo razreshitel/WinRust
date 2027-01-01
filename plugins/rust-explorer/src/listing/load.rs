@@ -19,7 +19,8 @@ pub(super) fn load_read(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTim
 pub(crate) fn relist(h: HWND) {
     if ui::searching() { return relist_hits(h); }
     let dir = cur_dir();
-    if desk() || this_pc(&dir) || is_home(&dir) || dir.as_os_str().is_empty() { return load(h, dir); }
+    if is_home(&dir) { return reload_kept(h); }
+    if desk() || this_pc(&dir) || dir.as_os_str().is_empty() { return load(h, dir); }
     let mut rows: Vec<Row> = ST.with_borrow_mut(|st| {
         let State { rows, hidden, .. } = st;
         rows.drain(..).chain(hidden.iter_mut().flat_map(std::mem::take)).filter(|r| !r.hdr).collect()

@@ -217,6 +217,7 @@ pub unsafe fn init_shell_popup(m: HMENU) {
                 crate::MENU_ZIP => "\u{E8B7}",
                 crate::MENU_EXTRACT => "\u{E896}",
                 crate::MENU_PIN => "\u{E718}",
+                crate::MENU_FILE_FAVORITE => "\u{E734}",
                 crate::MENU_RENAME => "\u{E8AC}",
                 id if id == crate::MENU_CMD || id == crate::MENU_TERM || crate::menus::terminals::is_custom_term_id(id) => "\u{E756}",
                 crate::menus::terminals::MENU_CUSTOM_TERM_EDIT => "\u{E713}",

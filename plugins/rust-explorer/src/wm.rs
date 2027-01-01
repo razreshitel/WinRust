@@ -57,6 +57,7 @@ pub(crate) const WM_DROP_TRANSFER: u32 = WM_APP + 55; // OLE IDropTarget::Drop -
 
 pub(crate) const WM_SIZE_OPTIONS: u32 = WM_APP + 57; // another Explorer window changed the size cache settings
 pub(crate) const WM_SIZE_RESULTS: u32 = WM_APP + 58; // a batch of folder sizes is ready for this generation
+pub(crate) const WM_QUICK_ACCESS: u32 = WM_APP + 60;
 pub(crate) const WM_SHELL_BADGES: u32 = WM_APP + 59; // shell associations or overlay images changed: drop badge caches
 
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
@@ -118,6 +119,7 @@ pub(crate) const DESTHUMB: Msg<crate::desk_thumbs::ThumbResult> = Msg::new(WM_DE
 pub(crate) const LINK_MADE: Msg<Result<PathBuf, String>> = Msg::new(WM_LINK_MADE);
 pub(crate) const SHELL_TRANSFER: Msg<crate::actions::ShellTransferDone> = Msg::new(WM_SHELL_TRANSFER);
 pub(crate) const DROP_TRANSFER: Msg<crate::actions::DropTransfer> = Msg::new(WM_DROP_TRANSFER);
+pub(crate) const QUICK_ACCESS: Msg<(std::io::Result<()>, bool)> = Msg::new(WM_QUICK_ACCESS);
 
 /// Wrapping generation counter shared between UI state and background workers.
 pub(crate) struct Epoch(AtomicU32);
@@ -324,6 +326,7 @@ mod tests {
             ("WM_THUMB_ICON", WM_THUMB_ICON),
             ("WM_SIZE_OPTIONS", WM_SIZE_OPTIONS),
             ("WM_SIZE_RESULTS", WM_SIZE_RESULTS),
+            ("WM_QUICK_ACCESS", WM_QUICK_ACCESS),
         ];
         let mut seen = HashSet::new();
         for &(name, id) in ids {

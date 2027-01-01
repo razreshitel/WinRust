@@ -102,6 +102,7 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         for &(id, label) in extra { if terminals::is_custom_term_id(id) { add(id, "\u{E756}", label); } }
         reuse(MENU_CODE, "\u{E943}");
         reuse(MENU_PIN, "\u{E718}");
+        reuse(MENU_FILE_FAVORITE, "\u{E734}");
         reuse(MENU_START_PIN, "\u{E718}");
         let _spots = extra.iter().any(|e| e.0 == MENU_LABEL).then(|| labels::append(m, &paths[0]));
         menu::sep(m);
@@ -212,6 +213,8 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
     extra.extend(screens.iter().map(|(id, label)| (*id, label.as_str())));
     let pin = match paths { [path] => ui::pin_action(path), _ => None };
     if let Some(action) = pin { extra.push((MENU_PIN, action.label())); }
+    let favorite = match paths { [path] if path.is_file() || home::favorite_file(path) => Some(!home::favorite_file(path)), _ => None };
+    if let Some(add) = favorite { extra.push((MENU_FILE_FAVORITE, home::favorite_action_label(add))); }
     if let [path] = paths { if is_start_pin_candidate(path) { extra.push((MENU_START_PIN, start_pin_label(path))); } }
     if matches!(paths, [p] if p.is_dir()) { extra.push((MENU_LABEL, labels::menu_label())); }
     if can_calc_folder_sizes(dir) && ST.with_borrow(|st| !folder_names_for(dir, &st.rows, paths).is_empty()) {
@@ -288,6 +291,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         Ok(sh::MenuChoice::Custom(MENU_PS_ADMIN)) => open_admin(h, here, true),
         Ok(sh::MenuChoice::Custom(MENU_CODE)) => open_code(h, paths),
         Ok(sh::MenuChoice::Custom(MENU_PIN)) => { if let Some(action) = pin { edit_pin(h, &paths[0], action); } }
+        Ok(sh::MenuChoice::Custom(MENU_FILE_FAVORITE)) => if let Some(add) = favorite { edit_favorite(h, &paths[0], add); },
         Ok(sh::MenuChoice::Custom(MENU_START_PIN)) => {
             if let Err(e) = start_pins::toggle(&paths[0]) { warn(h, &e); }
         }

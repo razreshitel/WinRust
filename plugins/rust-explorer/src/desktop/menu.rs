@@ -22,6 +22,8 @@ unsafe fn try_shell_bg(h: HWND, dir: &Path, desktop: bool, at: Option<POINT>) ->
     if sh::is_busy() { return false; }
     let custom_terms = if console_dir(dir) { terminals::load_entries() } else { Vec::new() };
     let mut extra = vec![(MENU_BG_FULL, full_menu_label())];
+    let pin = if !desktop { ui::pin_action(dir) } else { None };
+    if let Some(action) = pin { extra.push((MENU_PIN, action.label())); }
     if console_dir(dir) {
         for e in &custom_terms { extra.push((e.id, e.terminal.label.as_str())); }
         extra.push((terminals::MENU_CUSTOM_TERM_EDIT, terminals::edit_label()));
@@ -29,6 +31,7 @@ unsafe fn try_shell_bg(h: HWND, dir: &Path, desktop: bool, at: Option<POINT>) ->
     let picked = if desktop { sh::show(h, &[], &extra, at, false) } else { sh::show_folder_bg(h, dir, &extra, at) };
     match picked {
         Ok(sh::MenuChoice::Custom(id)) if id == MENU_BG_FULL => flip_marker(&full_menu_marker()),
+        Ok(sh::MenuChoice::Custom(id)) if id == MENU_PIN => if let Some(action) = pin { edit_pin(h, dir, action); },
         Ok(sh::MenuChoice::Custom(id)) if terminals::handle_id(h, id, &custom_terms, dir) => {}
         Ok(sh::MenuChoice::Custom(id)) if id == MENU_PROPERTIES => properties(&dir.to_path_buf()),
         Ok(sh::MenuChoice::Paste) => { paste(h, &dir.to_path_buf()); reload(h); }
@@ -94,6 +97,8 @@ pub(crate) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         custom_terms = terminals::append_bg_items(term);
         menu::submenu(m, "\u{E756}", t!("Терминал", "Terminal", ar: "الوحدة الطرفية", ja: "ターミナル", pt: "Terminal", zh: "在终端中打开", es: "Terminal", de: "Terminal", fr: "Terminal", tr: "Terminal", tw: "在終端機中開啟", uk: "Термінал", pl: "Terminal"), term);
     }
+    let pin = if !desk() && real_dir { ui::pin_action(&dir) } else { None };
+    if let Some(action) = pin { menu::item(m, MENU_PIN as usize, "\u{E718}", action.label(), false); }
     let goto_entries = goto::append_submenu(m, &[], Some(&dir));
     menu::sep(m);
     if !desk() {
@@ -241,6 +246,7 @@ pub(crate) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         _ if (selmenu::ALL..=selmenu::INVERT).contains(&(id as usize)) && !desk() => return selmenu::pick(id as usize),
         _ if (ownstyle::FIRST..=ownstyle::LAST).contains(&(id as usize)) => return ownstyle::pick(h, id as usize),
         _ if (start_dir::FIRST..=start_dir::LAST).contains(&(id as usize)) => return start_dir::pick(h, id as usize, &dir),
+        id if id == MENU_PIN as i32 => { if let Some(action) = pin { edit_pin(h, &dir, action); } return; }
         44 => return flip_marker(&desktop_menu_theme()),
         49 => return flip_marker(&zip_default_marker()),
         63 => return ask_delete::flip(),

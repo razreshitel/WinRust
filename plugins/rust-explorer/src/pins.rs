@@ -1,10 +1,12 @@
-//! Rust Explorer's ordered Quick access list, independent of the Windows Shell's pins.
+//! Rust Explorer Quick access and Windows pins.
 use std::{env, fs, io::{self, Write}, os::windows::ffi::OsStrExt, path::{Path, PathBuf}, ptr, sync::OnceLock};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
 use windows_sys::Win32::{Foundation::*, Globalization::{CSTR_EQUAL, CompareStringOrdinal}, System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject}, UI::WindowsAndMessaging::RegisterWindowMessageW};
 use winrust_common::t;
 
 const HEADER: &str = "# WinRust Quick access v1";
+const NATIVE_HEADER: &str = "# Windows pins v1";
+const NATIVE_PREFIX: &str = "# native: ";
 
 pub struct KnownFolder { pub path: PathBuf, pub label: &'static str, pub glyph: &'static str }
 
@@ -92,42 +94,62 @@ fn decode(text: &str, folders: &[KnownFolder]) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn read(file: &Path, folders: &[KnownFolder]) -> io::Result<Vec<PathBuf>> {
+#[derive(Debug, PartialEq)]
+struct PinList { paths: Vec<PathBuf>, native: Option<Vec<PathBuf>> }
+
+fn contains(paths: &[PathBuf], path: &Path) -> bool { paths.iter().any(|p| same_path(p, path)) }
+
+fn read_state(file: &Path, folders: &[KnownFolder]) -> io::Result<PinList> {
     match fs::read_to_string(file) {
-        Ok(text) => decode(&text, folders),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(defaults(folders)),
+        Ok(text) => {
+            let paths = decode(&text, folders)?;
+            let native = text.lines().any(|line| line == NATIVE_HEADER).then(|| text.lines()
+                .filter_map(|line| line.strip_prefix(NATIVE_PREFIX).and_then(|p| normalize(Path::new(p))))
+                .filter(|p| contains(&paths, p)).collect());
+            Ok(PinList { paths, native })
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(PinList { paths: defaults(folders), native: None }),
         Err(e) => Err(e),
     }
 }
 
-pub fn load(folders: &[KnownFolder]) -> Vec<PathBuf> {
-    file().and_then(|f| read(&f, folders)).unwrap_or_else(|_| defaults(folders))
+fn reconcile(mut list: PinList, native: Option<&[PathBuf]>) -> PinList {
+    let Some(native) = native else { return list; };
+    let previously_native = list.native.unwrap_or_else(|| list.paths.iter().filter(|p| contains(native, p)).cloned().collect());
+    list.paths.retain(|p| !contains(&previously_native, p) || contains(native, p));
+    let mut managed: Vec<_> = previously_native.into_iter().filter(|p| contains(native, p) && contains(&list.paths, p)).collect();
+    for path in native {
+        if !contains(&list.paths, path) { list.paths.push(path.clone()); managed.push(path.clone()); }
+    }
+    list.native = Some(managed);
+    list
 }
 
-/// Fills a missing Quick access list from Windows Explorer's own pinned folders (#1109): Explorer's
-/// pins first, in Explorer's order, then the built-in folders not among them. Runs only while there
-/// is no list file yet, so a list the user already has (and every later edit) stays untouched.
+pub fn load(folders: &[KnownFolder]) -> Vec<PathBuf> {
+    let local = file().and_then(|f| read_state(&f, folders))
+        .unwrap_or_else(|_| PinList { paths: defaults(folders), native: None });
+    reconcile(local, crate::explorer_pins::pinned_folders_checked().as_deref()).paths
+}
+
 pub fn import_explorer_once(folders: &[KnownFolder]) {
     let Ok(file) = file() else { return; };
-    if file.exists() { return; }
     let _ = import_explorer(&file, folders);
 }
 
 fn import_explorer(file: &Path, folders: &[KnownFolder]) -> io::Result<()> {
-    // Another window may have started at the same time; only one of us writes the first list.
     let _guard = EditLock::acquire()?;
-    if file.exists() { return Ok(()); }
-    let imported = crate::explorer_pins::pinned_folders();
-    let mut paths = Vec::<PathBuf>::new();
-    for path in imported {
-        let Some(path) = normalize(&path) else { continue };
-        if !paths.iter().any(|p| same_path(p, &path)) { paths.push(path); }
+    let Some(native) = crate::explorer_pins::pinned_folders_checked() else { return Ok(()); };
+    let mut list = read_state(file, folders)?;
+    if list.native.is_some() { return Ok(()); }
+    if !file.exists() {
+        let mut paths = native.clone();
+        for folder in folders {
+            if !contains(&paths, &folder.path) { paths.push(folder.path.clone()); }
+        }
+        list.paths = paths;
     }
-    if paths.is_empty() { return Ok(()); } // nothing pinned in Explorer: keep the usual defaults
-    for folder in folders {
-        if !paths.iter().any(|p| same_path(p, &folder.path)) { paths.push(folder.path.clone()); }
-    }
-    write_list(file, &paths)
+    let list = reconcile(list, Some(&native));
+    write_list(file, &list)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -172,13 +194,31 @@ impl Drop for EditLock {
     fn drop(&mut self) { unsafe { ReleaseMutex(self.0); CloseHandle(self.0); } }
 }
 
-pub fn edit(path: &Path, action: Action, folders: &[KnownFolder]) -> io::Result<()> {
+pub fn edit(h: isize, path: &Path, action: Action, folders: &[KnownFolder]) -> io::Result<()> {
     let path = normalize(path).ok_or(io::ErrorKind::InvalidInput)?;
-    update(folders, |paths| match (action, paths.iter().position(|p| same_path(p, &path))) {
-        (Action::Pin, None) => { paths.push(path); true }
-        (Action::Unpin, Some(i)) => { paths.remove(i); true }
-        _ => false, // another window has already made this edit
-    })
+    let file = file()?;
+    let _guard = EditLock::acquire()?;
+    let native = crate::explorer_pins::pinned_folders_checked();
+    let mut list = reconcile(read_state(&file, folders)?, native.as_deref());
+    let was_native = native.as_ref().or(list.native.as_ref()).is_some_and(|paths| contains(paths, &path));
+    let pin = action == Action::Pin;
+    if pin || was_native || native.is_none() {
+        let verified = crate::sh::quick_access::pin_change(h, &path, true, pin)?;
+        if !verified && !pin && was_native {
+            return Err(io::Error::other("Windows does not offer unpinning this folder"));
+        }
+        if verified {
+            let refreshed = crate::explorer_pins::pinned_folders_checked();
+            list = reconcile(list, refreshed.as_deref());
+        }
+    }
+    match (action, list.paths.iter().position(|p| same_path(p, &path))) {
+        (Action::Pin, None) => list.paths.push(path),
+        (Action::Unpin, Some(i)) => { list.paths.remove(i); }
+        _ => {}
+    }
+    if let Some(native) = &mut list.native { native.retain(|p| contains(&list.paths, p)); }
+    write_list(&file, &list)
 }
 
 /// Moves the pinned folder `path` to place `to` of the list without it (dragged in the left pane).
@@ -205,13 +245,17 @@ pub fn drop_place(from: usize, gap: usize) -> usize {
     if gap > from { gap - 1 } else { gap }
 }
 
-fn write_list(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
+fn write_list(file: &Path, list: &PinList) -> io::Result<()> {
     fs::create_dir_all(file.parent().expect("settings directory"))?;
     let temp = file.with_extension(format!("{}.tmp", std::process::id()));
     let result = (|| {
         let mut out = fs::File::create(&temp)?;
         writeln!(out, "{HEADER}")?;
-        for path in paths { writeln!(out, "{}", path.display())?; }
+        for path in &list.paths { writeln!(out, "{}", path.display())?; }
+        if let Some(native) = &list.native {
+            writeln!(out, "{NATIVE_HEADER}")?;
+            for path in native { writeln!(out, "{NATIVE_PREFIX}{}", path.display())?; }
+        }
         drop(out);
         fs::rename(&temp, file) // readers see either the complete old list or the complete new one
     })();
@@ -224,9 +268,9 @@ fn update(folders: &[KnownFolder], change: impl FnOnce(&mut Vec<PathBuf>) -> boo
     let file = file()?;
     // Two windows must not read the same old list and each overwrite the other's edit.
     let _guard = EditLock::acquire()?;
-    let mut paths = read(&file, folders)?;
-    if !change(&mut paths) { return Ok(()); }
-    write_list(&file, &paths)
+    let mut list = reconcile(read_state(&file, folders)?, crate::explorer_pins::pinned_folders_checked().as_deref());
+    if !change(&mut list.paths) { return Ok(()); }
+    write_list(&file, &list)
 }
 
 pub fn changed_msg() -> u32 {
@@ -241,6 +285,42 @@ mod tests {
     fn folders() -> [KnownFolder; 2] {
         [KnownFolder { path: r"C:\Users\ex\Desktop".into(), label: "Desktop", glyph: "" },
             KnownFolder { path: r"D:\My Pictures".into(), label: "Pictures", glyph: "" }]
+    }
+
+    #[test]
+    fn live_windows_pins_preserve_local_entries_and_track_native_removals() {
+        let p = |name| PathBuf::from(format!(r"C:\{name}"));
+        let local = PinList { paths: vec![p("OnlyRust"), p("OldWindows")], native: None };
+        let first = reconcile(local, Some(&[p("OldWindows"), p("NewWindows")]));
+        assert_eq!(first.paths, [p("OnlyRust"), p("OldWindows"), p("NewWindows")]);
+        assert_eq!(first.native, Some(vec![p("OldWindows"), p("NewWindows")]));
+        let later = reconcile(first, Some(&[p("NewWindows"), p("AnotherWindows")]));
+        assert_eq!(later.paths, [p("OnlyRust"), p("NewWindows"), p("AnotherWindows")]);
+        let unavailable = reconcile(later, None);
+        assert_eq!(unavailable.paths, [p("OnlyRust"), p("NewWindows"), p("AnotherWindows")]);
+    }
+
+    #[test]
+    fn a_local_pin_survives_an_external_windows_pin_and_unpin() {
+        let path = PathBuf::from(r"C:\Local");
+        let list = PinList { paths: vec![path.clone()], native: Some(vec![]) };
+        let both = reconcile(list, Some(std::slice::from_ref(&path)));
+        assert_eq!(both.native, Some(vec![]));
+        assert_eq!(reconcile(both, Some(&[])).paths, [path]);
+    }
+
+    #[test]
+    fn pin_metadata_keeps_the_existing_format_readable() {
+        let dir = env::temp_dir().join(format!("rx-pins-native-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pins.txt");
+        let p = PathBuf::from(r"C:\WindowsPin");
+        let list = PinList { paths: vec![p.clone(), r"D:\OnlyRust".into()], native: Some(vec![p]) };
+        write_list(&file, &list).unwrap();
+        assert_eq!(read_state(&file, &folders()).unwrap(), list);
+        assert_eq!(decode(&fs::read_to_string(&file).unwrap(), &folders()).unwrap(), list.paths);
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

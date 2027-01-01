@@ -21,6 +21,12 @@ pub(crate) fn recent_allowed() -> bool {
     allowed_by(reg::get_dword(&format!(r"{EXPLORER}\Advanced"), "Start_TrackDocs"), reg::get_dword(EXPLORER, "ShowRecent"), [policy("HKCU"), policy("HKLM")])
 }
 
+pub(crate) fn frequent_allowed() -> bool {
+    const EXPLORER: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer";
+    let policy = |root: &str| reg::get_dword(&format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"), "NoRecentDocsHistory");
+    allowed_by(reg::get_dword(&format!(r"{EXPLORER}\Advanced"), "Start_TrackDocs"), reg::get_dword(EXPLORER, "ShowFrequent"), [policy("HKCU"), policy("HKLM")])
+}
+
 fn allowed_by(track: Option<u32>, show: Option<u32>, no_history: [Option<u32>; 2]) -> bool {
     track != Some(0) && show != Some(0) && no_history.iter().all(|p| p.unwrap_or(0) == 0)
 }

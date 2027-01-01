@@ -173,8 +173,8 @@ pub fn pin_action(path: &Path) -> Option<pins::Action> {
     })
 }
 
-pub fn save_pin(path: &Path, action: pins::Action) -> std::io::Result<()> {
-    KNOWN_FOLDERS.with(|cell| pins::edit(path, action, cell.get_or_init(pins::known_folders)))
+pub fn save_pin(h: isize, path: &Path, action: pins::Action) -> std::io::Result<()> {
+    KNOWN_FOLDERS.with(|cell| pins::edit(h, path, action, cell.get_or_init(pins::known_folders)))
 }
 
 pub fn save_pin_place(path: &Path, to: usize) -> std::io::Result<()> {
