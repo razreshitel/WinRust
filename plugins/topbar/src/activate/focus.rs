@@ -49,6 +49,10 @@ pub(crate) unsafe fn toggle_window(w: HWND, fg: HWND, active_now: bool) {
         ToggleAction::Minimize if here::away(w) => ToggleAction::Restore, // it comes to this bar's monitor first
         a => a,
     };
+    #[cfg(feature = "startup-trace")]
+    if crate::startup_trace::activation_active() {
+        crate::startup_trace::activation(format_args!("toggle hwnd={w:?} fg={fg:?} active={active_now} iconic={iconic_now} action={action:?}"));
+    }
     LAST_TOGGLE.set(Some(LastToggle { window: w as usize, action, prev_fg: fg as usize, at: now }));
     match action {
         ToggleAction::Minimize => {
@@ -272,7 +276,12 @@ pub(crate) unsafe fn click_group(wins: &[HWND], default_cycles: bool) -> groupin
     let fg = GetForegroundWindow();
     let fg_opt = (!fg.is_null()).then_some(fg);
     let active_fg = fg_opt.filter(|&w| !needs_restore(w));
-    if grouping::repeat_group_menu(mode, wins, active_fg, default_cycles, opt(Opt::NoRepeatGroupMenu) == 0) {
+    let chooser = grouping::repeat_group_menu(mode, wins, active_fg, default_cycles, opt(Opt::NoRepeatGroupMenu) == 0);
+    #[cfg(feature = "startup-trace")]
+    if crate::startup_trace::activation_active() {
+        crate::startup_trace::activation(format_args!("group click windows={} fg={fg:?} chooser={chooser} default_cycles={default_cycles}", wins.len()));
+    }
+    if chooser {
         return ShowChooser;
     }
     let Some(mode) = mode else { return Default; };
