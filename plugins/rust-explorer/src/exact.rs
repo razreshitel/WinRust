@@ -44,9 +44,9 @@ macro_rules! same_as_std {
     ($($name:ident -> $out:ty),*) => { $(pub(crate) fn $name(p: impl AsRef<Path>) -> io::Result<$out> { std::fs::$name(exact(p.as_ref())) })* };
 }
 same_as_std!(metadata -> Metadata, symlink_metadata -> Metadata, read_dir -> ReadDir, canonicalize -> PathBuf,
-    create_dir -> (), create_dir_all -> (), remove_file -> (), remove_dir -> (), remove_dir_all -> ());
+    create_dir -> (), create_dir_all -> (), remove_file -> (), remove_dir -> ());
 #[cfg(test)]
-same_as_std!(read -> Vec<u8>);
+same_as_std!(read -> Vec<u8>, remove_dir_all -> ());
 
 pub(crate) struct File;
 impl File {

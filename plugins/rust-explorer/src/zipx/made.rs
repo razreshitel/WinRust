@@ -92,7 +92,7 @@ impl Made {
             // Delete by handle, not name.
             let Ok(file) = open(&path, FILE_READ_ATTRIBUTES | 0x10000) else { continue };
             if identity(&file) != Some(id) { continue; }
-            let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
             unsafe { SetFileInformationByHandle(file.as_raw_handle() as _, FileDispositionInfo, (&raw const info).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32); }
         }
     }

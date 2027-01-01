@@ -60,7 +60,7 @@ fn undo_copy(src: &Path, copy: &Path, dir: bool, owned: Option<FileIdentity>) {
     if handle_identity(file.as_raw_handle() as _) != Some(owned)
         || !file.metadata().is_ok_and(|m| m.is_dir() == dir && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0) { return; }
     if (!dir && changed_since_copy(src, copy)) || fs::metadata(src).is_err() { return; }
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     let handle = file.as_raw_handle() as _;
     if unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, (&raw const info).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
         let info = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
