@@ -3,7 +3,7 @@ use crate::{
     ahead, anim, buttons, cache, decode, frame, full, go, menu, open, slides, title, view, wide, zoom_by,
 };
 use crate::render::{cancel_hq, paint, spawn_hq_scale, wanted_scale, wheel_zoom_factor};
-use std::{path::Path, ptr::null, sync::{Arc, atomic::Ordering::Relaxed}};
+use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::Path, ptr::{null, null_mut}, sync::{Arc, atomic::Ordering::Relaxed}};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -67,6 +67,14 @@ pub(crate) fn run(hwnd: HWND, act: KeyAction) {
     }
 }
 
+fn dropped_path(mut query: impl FnMut(*mut u16, u32) -> u32) -> Option<OsString> {
+    let n = query(null_mut(), 0);
+    if n == 0 || n >= 32768 { return None; }
+    let mut buf = vec![0u16; n as usize + 1];
+    let copied = query(buf.as_mut_ptr(), buf.len() as u32);
+    (copied == n).then(|| OsString::from_wide(&buf[..n as usize]))
+}
+
 pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
@@ -111,10 +119,11 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             WM_DROPFILES => {
                 let d = wp as HDROP;
-                let mut buf = [0u16; 1024];
-                let n = DragQueryFileW(d, 0, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                let path = dropped_path(|buf, cap| DragQueryFileW(d, 0, buf, cap));
                 DragFinish(d);
-                open(hwnd, Path::new(&String::from_utf16_lossy(&buf[..n])));
+                if let Some(path) = path {
+                    open(hwnd, Path::new(&path));
+                }
                 0
             }
             WM_IMG => {
@@ -299,6 +308,25 @@ pub(crate) const fn allow_key_event(act: KeyAction, lp: LPARAM) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{APP, DECODING, KeyAction, Relaxed, WM_IMG, allow_key_event, anim, proc};
+
+    #[test]
+    fn dropped_path_queries_full_length() {
+        let path = format!("C:\\{}\\image.png", (0..5).map(|_| "a".repeat(220)).collect::<Vec<_>>().join("\\"));
+        let wide: Vec<u16> = path.encode_utf16().collect();
+        assert!(wide.len() > 1024);
+        let got = super::dropped_path(|buf, cap| {
+            if buf.is_null() {
+                assert_eq!(cap, 0);
+            } else {
+                assert_eq!(cap as usize, wide.len() + 1);
+                unsafe { std::ptr::copy_nonoverlapping(wide.as_ptr(), buf, wide.len()); }
+            }
+            wide.len() as u32
+        });
+        assert_eq!(got, Some(std::ffi::OsString::from(path)));
+        assert!(super::dropped_path(|_, _| 0).is_none());
+        assert!(super::dropped_path(|buf, _| if buf.is_null() { 20 } else { 19 }).is_none());
+    }
 
     #[test]
     fn stale_decode_leaves_the_current_animation_rotated() {
