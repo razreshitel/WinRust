@@ -24,7 +24,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     let Ok(mut st) = c.try_borrow_mut() else { return None };
                     let State { dir, rows, labels, thumbs, himl, ghiml, grouped_icons, .. } = &mut *st;
                     let drives = this_pc(dir) && !ui::searching();
-                    let full_paths = ui::searching() || is_home(dir);
+                    let full_paths = ui::searching() || is_home(dir) || sh::libraries::is_library(dir);
                     let i = usize::try_from(it.iItem).ok()?;
                     let n = rows.len();
                     let r = rows.get_mut(i)?;
@@ -92,7 +92,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let start = usize::try_from(f.iStart).unwrap_or(0);
                 let hit = ST.with(|c| c.try_borrow().ok().and_then(|st| {
                     let drives = this_pc(&st.dir) && !ui::searching(); // a drive is found by its label and by its letter
-                    let full_paths = ui::searching() || is_home(&st.dir);
+                    let full_paths = ui::searching() || is_home(&st.dir) || sh::libraries::is_library(&st.dir);
                     find_row(st.rows.len(), start, &typed, |i| st.rows.get(i).filter(|r| !r.hdr).into_iter()
                         .flat_map(move |r| [Some(display_label(&r.name, desk(), full_paths)), drives.then(|| ui::drive_text(&r.name, 0))]).flatten())
                 }));

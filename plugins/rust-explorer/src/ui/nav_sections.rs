@@ -10,7 +10,7 @@ mod save;
 pub(crate) use save::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Section { Quick, Drives, Devices, Network }
+pub enum Section { Quick, Drives, Devices, Network, Libraries }
 
 thread_local! { static FOLDED: Cell<u8> = const { Cell::new(0) }; }
 
@@ -75,6 +75,15 @@ pub fn nav_init(h: HWND) {
             if !folded { v.extend(favorites.into_iter().map(|p| NavItem { title: label(&p), path: p, glyph: FAVORITE_GLYPH, cap: None, sec: None })); }
         }
         v.push(NavItem { title: t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").into(), path: PathBuf::from(crate::BIN), glyph: "\u{E74D}", cap: None, sec: None });
+    }
+    let libraries = sh::libraries::list();
+    if !libraries.is_empty() {
+        v.push(head(Section::Libraries, sh::libraries::heading()));
+        if !section_folded(Section::Libraries) {
+            v.extend(libraries.into_iter().map(|lib| NavItem { title: lib.title, path: lib.path, glyph: "\u{E8F1}", cap: None, sec: None }));
+        }
+    }
+    if !section_folded(Section::Quick) {
         v.push(NavItem { title: pc_label().into(), path: THIS_PC.into(), glyph: "\u{E7F4}", cap: None, sec: None });
     }
     let drives = drive_inventory();
@@ -116,6 +125,9 @@ mod tests {
     fn sections_fold_independently() {
         set_section_folded(Section::Drives, true);
         assert!(section_folded(Section::Drives));
+        set_section_folded(Section::Libraries, true);
+        assert!(section_folded(Section::Libraries) && !section_folded(Section::Quick));
+        set_section_folded(Section::Libraries, false);
         assert!(!section_folded(Section::Quick) && !section_folded(Section::Devices) && !section_folded(Section::Network));
         set_section_folded(Section::Quick, true);
         set_section_folded(Section::Drives, false);

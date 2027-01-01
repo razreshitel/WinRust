@@ -130,8 +130,8 @@ pub(super) fn snapshot() -> Info {
     if this_pc(&dir) {
         return Info { path: dir, name: pc_label().to_string(), fields: vec![], icon: ui::stock_icon(SIID_DESKTOPPC), can_props: false, pic: false, stamp: (0, 0) };
     }
-    if is_home(&dir) {
-        return Info { path: dir, name: home_label().to_string(), fields: vec![], icon: general_icon("", true), can_props: false, pic: false, stamp: (0, 0) };
+    if is_home(&dir) || sh::libraries::is_library(&dir) {
+        return Info { name: label(&dir), path: dir, fields: vec![], icon: general_icon("", true), can_props: false, pic: false, stamp: (0, 0) };
     }
     let zip_or_portable = in_zip() || sh::is_portable(&dir);
     let (name, mut fields) = match ui::drive_info(&dir.to_string_lossy()) {

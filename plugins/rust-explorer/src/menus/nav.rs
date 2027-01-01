@@ -61,7 +61,7 @@ fn quick_nav_menu(h: HWND, path: &Path, pin: Option<pins::Action>, onedrive: Opt
         let m = CreatePopupMenu();
         let add = |id: u32, glyph: &'static str, label: &str| menu::item(m, id as usize, glyph, label, false);
         add(MENU_OPEN, "\u{E8E5}", open_label());
-        if (real || portable || is_home(path)) && !desk() { add(MENU_OPEN_TAB, "\u{E8A9}", open_tab_label()); }
+        if (real || portable || is_home(path) || sh::libraries::is_library(path)) && !desk() { add(MENU_OPEN_TAB, "\u{E8A9}", open_tab_label()); }
         if let Some(action) = pin { add(MENU_PIN, "\u{E718}", action.label()); }
         if let Some((id, label)) = onedrive { add(id, "\u{E753}", label); }
         let _spots = real.then(|| labels::append(m, path));
@@ -115,7 +115,7 @@ pub(crate) fn nav_menu(h: HWND, path: PathBuf, pinned_row: bool, row: usize, at:
     // Windows' menu waits for every extension it has. Ours shows at once; Shift asks the Shell for its extended verbs.
     // The full menu at once (#1425) is for real folders: the Shell may have none for the other rows.
     let custom_terms = if path.is_absolute() { terminals::load_entries() } else { Vec::new() };
-    let picked = if unsafe { GetKeyState(0x10) } < 0 || (path.is_absolute() && full_menu_marker().exists()) {
+    let picked = if !sh::libraries::is_library(&path) && (unsafe { GetKeyState(0x10) } < 0 || (path.is_absolute() && full_menu_marker().exists())) {
         shell_nav_menu(h, &path, pin, onedrive, &custom_terms, at)
     } else {
         match quick_nav_menu(h, &path, pin, onedrive, &custom_terms, at) {

@@ -128,6 +128,7 @@ pub(crate) unsafe fn nav_scroll(hwnd: HWND, by: i32) {
 /// below the drives remain reachable. Very short panes scroll as one list.
 pub(crate) fn docked_drives(rows: &[NavItem], height: i32, scroll: i32) -> Option<(usize, i32)> {
     let first = rows.iter().position(|it| this_pc(&it.path))?;
+    if rows[..first].iter().any(|it| it.sec == Some(Section::Libraries)) { return None; }
     let count = rows[first..].iter().position(|it| it.path.as_os_str() == MAPDRIVE)?;
     if count <= 1 { return None; }
     let top = height - sc(8) - rows[first..first + count].iter().map(nav_h).sum::<i32>();

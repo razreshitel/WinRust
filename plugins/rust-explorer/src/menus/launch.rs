@@ -151,7 +151,7 @@ pub(crate) fn open_location_in_tab(h: HWND, target: &Path) {
 pub(crate) fn location_target(dir: &Path, paths: &[PathBuf], searching: bool, recent: bool) -> Option<PathBuf> {
     let [p] = paths else { return None };
     if sh::is_portable(p) { return None; }
-    if recent || is_home(dir) || searching {
+    if recent || is_home(dir) || sh::libraries::is_library(dir) || searching {
         return p.parent().filter(|d| !d.as_os_str().is_empty()).map(|_| p.clone());
     }
     link_target(p)

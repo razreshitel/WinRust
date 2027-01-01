@@ -77,7 +77,7 @@ pub(super) unsafe fn name_of(it: &IShellItem, sigdn: SIGDN) -> Option<String> {
 }
 
 /// None when the folder cannot be opened (the device is gone).
-unsafe fn children(parent: &IShellItem) -> Option<Vec<IShellItem>> { unsafe {
+pub(super) unsafe fn children(parent: &IShellItem) -> Option<Vec<IShellItem>> { unsafe {
     collect_children(|| parent.BindToHandler(None, &BHID_EnumItems).ok(),
                      |en: &mut IEnumShellItems, buf, n| en.Next(buf, Some(n)).is_ok())
 } }
