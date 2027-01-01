@@ -30,7 +30,7 @@ pub(super) fn icons(hwnd: HWND) -> Vec<usize> {
     if file.is_empty() && side_titles() { return tray::bar_idx(); }
     let keys = kept(&file, monitor_of(hwnd));
     if keys.is_empty() && side_titles() { return tray::bar_idx(); }
-    TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && tray::prefs::rank(&keys, &t[i].key, &t[i].overflow_key, false).is_some()).collect())
+    TAPPS.with_borrow(|t| (0..t.len()).filter(|&i| !t[i].hidden && tray::prefs::rank(&keys, &t[i].key, &t[i].visibility_key, false).is_some()).collect())
 }
 
 pub(super) fn customize(file: &str, monitor: [i32; 4], initial: &[String], key: &str, was: bool) -> String {
@@ -59,7 +59,7 @@ pub(super) unsafe fn choose(hwnd: HWND) {
     let mut keys = kept(&kept_file(), monitor);
     if keys.is_empty() && side_titles() {
         let shown = tray::bar_idx();
-        keys = TAPPS.with_borrow(|t| shown.iter().map(|&i| format!("+{}", t[i].overflow_key)).collect());
+        keys = TAPPS.with_borrow(|t| shown.iter().map(|&i| format!("+{}", t[i].visibility_key)).collect());
     }
     let all = tray::choice_rows(&keys, false);
     let items = all.iter().map(|(_, label, shown)| fly::MItem::new(label.clone()).on(*shown)).collect();

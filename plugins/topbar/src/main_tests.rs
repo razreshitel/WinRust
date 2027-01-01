@@ -51,7 +51,7 @@ mod tray_flyout_tests {
             TRAYFLY.set(flyout);
             const CALLBACK: u32 = WM_APP + 16;
             TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: CALLBACK,
-                ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: "tray-test".into(), overflow_key: "7:tray-test".into() }]);
+                ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: "tray-test".into(), visibility_key: "7:tray-test".into(), overflow_key: "7:tray-test".into() }]);
             let at = (sc(18) << 16 | sc(18)) as LPARAM;
             for (click, release) in [(WM_LBUTTONDOWN, WM_LBUTTONUP), (WM_RBUTTONDOWN, WM_RBUTTONUP)] {
                 fly_proc(flyout, click, 0, at);

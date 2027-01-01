@@ -119,7 +119,8 @@ pub(crate) struct TIcon {
     pub(crate) hidden: bool,
     pub(crate) standard_tip: bool,
     pub(crate) tip: String,
-    pub(crate) overflow_key: String, // stable per-icon key for the order inside the chevron
+    pub(crate) visibility_key: String, // display identity
+    pub(crate) overflow_key: String, // overflow order
     pub(crate) key: String, // legacy app key
 }
 #[repr(C)]

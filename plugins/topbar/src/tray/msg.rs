@@ -1,7 +1,7 @@
 //! topbar: tray notification icon message handling (Shell_NotifyIcon).
 
 use super::*;
-use super::order::overflow_key;
+use super::order::{overflow_key, visibility_key};
 
 fn hide_onedrive() -> bool {
     // topbar.cfg sits next to the exe (the launcher writes it); no file or no line = OneDrive hidden
@@ -121,24 +121,27 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                         if hidden_by_user(&guid, n) {
                             return true; // the user hid this icon (topbar-hide-tray-icons.txt, #1214)
                         }
-                        // TaskbarCreated can change the window (#799). Apps can also re-add an
-                        // existing icon with a new uid (e.g. Intel Graphics Software) or right
-                        // after destroying the old tray window before the 1s cleanup tick. While the old
-                        // window lives, the same uid on another one is a second icon (Qt, #3372).
+                        // Only dead owners may rebind.
                         let pid = window_pid(h);
                         let tip_str = tip.as_deref().unwrap_or("");
-                        if let Some(j) = t.iter().position(|x| {
-                            let owner_pid = window_pid(x.hwnd);
-                            let dead = !x.hwnd.is_null() && owner_pid == 0;
-                            let same_owner = pid != 0 && x.pid == pid && x.key == n && (owner_pid == pid || dead);
-                            let intel = n == "intelgraphicssoftware.exe" && (x.hwnd == h || x.uid == uid);
-                            let same_tip = !tip_str.is_empty() && x.tip == tip_str && (x.hwnd == h || dead);
-                            same_owner && x.guid == guid && ((x.uid == uid && dead) || intel || same_tip)
-                        }) {
+                        let stale: Vec<_> = t.iter().enumerate().filter_map(|(j, x)| {
+                            let dead = !x.hwnd.is_null() && window_pid(x.hwnd) == 0;
+                            let same_owner = pid != 0 && x.pid == pid && x.key == n && x.guid == guid;
+                            if !dead || !same_owner { return None; }
+                            let same_tip = !tip_str.is_empty() && x.tip == tip_str && (flags & 1 == 0 || x.cb == u(24));
+                            if x.uid == uid { Some((j, 2)) } else if same_tip { Some((j, 1)) } else { None }
+                        }).collect();
+                        let best = stale.iter().map(|(_, score)| *score).max();
+                        let mut matches = stale.iter().filter(|(_, score)| Some(*score) == best);
+                        let rebind = matches.next().filter(|_| matches.next().is_none()).map(|(j, _)| *j);
+                        if let Some(j) = rebind {
+                            let key = visibility_key(t, &exe, uid, guid, h, Some(j));
+                            t[j].visibility_key = key;
                             j
                         } else {
+                            let visibility_key = visibility_key(t, &exe, uid, guid, h, None);
                             let overflow_key = overflow_key(t, &exe, uid, guid, h);
-                            t.push(TIcon { hwnd: h, uid, guid, pid, icon: null_mut(), cb: 0, ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: n.to_string(), overflow_key });
+                            t.push(TIcon { hwnd: h, uid, guid, pid, icon: null_mut(), cb: 0, ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: n.to_string(), visibility_key, overflow_key });
                             changed = true;
                             t.len() - 1
                         }

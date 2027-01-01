@@ -31,7 +31,7 @@ mod tray_cases {
     fn tray_slots_count_instances_but_share_one_overflow_slot() {
         let icon = |uid, key: &str, hidden| TIcon {
             hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0, hidden,
-            standard_tip: false, tip: String::new(), key: key.into(), overflow_key: uid.to_string(),
+            standard_tip: false, tip: String::new(), key: key.into(), visibility_key: uid.to_string(), overflow_key: uid.to_string(),
         };
         let apps = TAPPS.replace(vec![icon(1, "a", false), icon(2, "a", false), icon(3, "b", false),
             icon(4, "c", false), icon(5, "d", true)]);
@@ -71,7 +71,7 @@ mod tray_cases {
             hidden: false,
             standard_tip: false,
             tip: "DeepSeek Harness".into(),
-            key: "deepseek.exe".into(), overflow_key: "1:deepseek.exe".into(),
+            key: "deepseek.exe".into(), visibility_key: "1:deepseek.exe".into(), overflow_key: "1:deepseek.exe".into(),
         }]);
         assert!(!chevron_shown());
         assert_eq!(tray_count(), 1);
@@ -116,9 +116,10 @@ mod tray_cases {
             assert!(!w.is_null());
             let cb = WM_APP + 17;
             let add = |exe, uid, hwnd| TAPPS.with_borrow_mut(|icons| {
+                let visibility_key = visibility_key(icons, exe, uid, [0; 16], hwnd, None);
                 let overflow_key = overflow_key(icons, exe, uid, [0; 16], hwnd);
                 icons.push(TIcon { hwnd, uid, guid: [0; 16], pid: 0, icon: null_mut(), cb, ver: 0, hidden: false,
-                    standard_tip: false, tip: String::new(), key: "app.exe".into(), overflow_key });
+                    standard_tip: false, tip: String::new(), key: "app.exe".into(), visibility_key, overflow_key });
             });
             let apps = TAPPS.take();
             add(r"c:\a\app.exe", 1, w);
@@ -172,7 +173,7 @@ mod tray_cases {
         let icon = |uid, tip: &str| TIcon {
             hwnd: null_mut(), uid, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
             hidden: false, standard_tip: false, tip: tip.into(), key: "aida64.exe".into(),
-            overflow_key: format!("{uid}:aida64.exe"),
+            visibility_key: format!("{uid}:aida64.exe"), overflow_key: format!("{uid}:aida64.exe"),
         };
         let apps = TAPPS.replace(vec![icon(2622, "GPU TDP"), icon(1312, "GPU Memory"), icon(1311, "GPU Hotspot")]);
         let shown = SHOWN.replace(Some(vec!["aida64.exe".into(), "-2622:aida64.exe".into()]));
@@ -233,7 +234,7 @@ mod tray_cases {
                 m
             };
             TAPPS.set(vec![TIcon { hwnd: null_mut(), uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
-                hidden: false, standard_tip: false, tip: String::new(), key: "fixture".into(), overflow_key: "7:fixture".into() }]);
+                hidden: false, standard_tip: false, tip: String::new(), key: "fixture".into(), visibility_key: "7:fixture".into(), overflow_key: "7:fixture".into() }]);
             assert_eq!(tray_msg(&message(1, 1, 0)), (true, false), "a callback-only modify changes nothing drawn");
             let icon = LoadIconW(null_mut(), IDI_APPLICATION) as isize;
             assert_eq!(tray_msg(&message(1, 2, icon)), (true, true), "a new icon must reach the bar at once");
@@ -347,42 +348,63 @@ mod tray_cases {
     }
 
     #[test]
-    fn intel_graphics_readds_its_icon_with_new_ids_on_the_same_window() {
+    fn intel_live_ids_are_separate_and_dead_owner_rebinds() {
         unsafe {
-            let w = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
+            let make = || CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
                 WS_POPUP, -28000, -24900, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
-            assert!(!w.is_null());
-            EXE_CACHE.with_borrow_mut(|c| c.insert(w as usize, (window_pid(w), "intelgraphicssoftware.exe".into())));
+            let (w, w2) = (make(), make());
+            assert!(!w.is_null() && !w2.is_null() && w != w2);
+            let exe = "intelgraphicssoftware.exe";
+            EXE_CACHE.with_borrow_mut(|c| {
+                for h in [w, w2] { c.insert(h as usize, (window_pid(h), exe.into())); }
+            });
+            let prior_apps = TAPPS.take();
+            let prior_shown = SHOWN.take();
+            let prior_all = TEST_SHOW_ALL.replace(Some(false));
             let mut m = [0u8; TRAY_DATA];
             m[12..16].copy_from_slice(&(w as i32).to_le_bytes());
-            for uid in [1, 2, 4, 5, 7] {
-                m[16] = uid;
-                tray_msg(&m);
-            }
-            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].uid)), (1, 7));
-            // a new window while the old one still lives is the same icon too (#799)
-            let w2 = CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
-                WS_POPUP, -28000, -24900, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
-            EXE_CACHE.with_borrow_mut(|c| c.insert(w2 as usize, (window_pid(w2), "intelgraphicssoftware.exe".into())));
-            for x in [w2, w] {
-                m[12..16].copy_from_slice(&(x as i32).to_le_bytes());
-                tray_msg(&m);
-                assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].hwnd)), (1, x));
-            }
-            EXE_CACHE.with_borrow_mut(|c| c.remove(&(w2 as usize)));
-            DestroyWindow(w2);
-            m[4] = 2; // a late delete for an old ID must leave the current icon alone
-            m[16] = 5;
-            assert!(!tray_msg(&m).1);
-            m[16] = 7;
-            assert!(tray_msg(&m).1);
-            EXE_CACHE.with_borrow_mut(|c| c.remove(&(w as usize)));
+            m[16] = 1;
+            assert_eq!(tray_msg(&m), (true, true));
+            m[16] = 2;
+            assert_eq!(tray_msg(&m), (true, true));
+            let ids = TAPPS.with_borrow(|t| {
+                assert_eq!(t.len(), 2);
+                assert_ne!(t[0].overflow_key, t[1].overflow_key);
+                assert_eq!(t[0].overflow_key.split('\0').next(), Some(exe));
+                assert_ne!(t[0].visibility_key, t[1].visibility_key);
+                (t[0].visibility_key.clone(), t[1].visibility_key.clone())
+            });
+            SHOWN.set(Some(vec![exe.into(), format!("-{}", ids.0)]));
+            assert_eq!(bar_idx(), [1]);
+            assert_eq!(over_idx(), [0]);
+
+            m[4] = 2;
+            m[16] = 1;
+            assert_eq!(tray_msg(&m), (true, true));
+            assert_eq!(tray_msg(&m), (true, false));
             DestroyWindow(w);
+            m[4] = 0;
+            m[12..16].copy_from_slice(&(w2 as i32).to_le_bytes());
+            m[16] = 2;
+            assert_eq!(tray_msg(&m), (true, false));
+            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].hwnd, t[0].visibility_key.clone())), (1, w2, ids.1));
+            m[4] = 2;
+            m[12..16].copy_from_slice(&(w as i32).to_le_bytes());
+            assert_eq!(tray_msg(&m), (true, false));
+            assert_eq!(TAPPS.with_borrow(|t| t.len()), 1);
+            EXE_CACHE.with_borrow_mut(|c| {
+                c.remove(&(w as usize));
+                c.remove(&(w2 as usize));
+            });
+            TAPPS.set(prior_apps);
+            SHOWN.set(prior_shown);
+            TEST_SHOW_ALL.set(prior_all);
+            DestroyWindow(w2);
         }
     }
 
     #[test]
-    fn readding_an_icon_with_new_uid_and_same_tooltip_does_not_duplicate() {
+    fn same_tooltip_and_live_hwnd_do_not_merge_different_ids() {
         unsafe {
             let make = || CreateWindowExW(WS_EX_NOACTIVATE, wide("STATIC").as_ptr(), null(),
                 WS_POPUP, -28000, -24900, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -400,13 +422,15 @@ mod tray_cases {
                 m
             };
             assert_eq!(tray_msg(&add(w, 1, "My App")), (true, true));
+            assert_eq!(tray_msg(&add(w, 2, "My App")), (true, true));
+            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].uid, t[1].uid)), (2, 1, 2));
+            assert!(TAPPS.with_borrow(|t| t[0].visibility_key != t[1].visibility_key));
             assert_eq!(tray_msg(&add(w, 2, "My App")), (true, false));
-            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].uid)), (1, 2));
             assert_eq!(tray_msg(&add(w, 3, "My App - Secondary")), (true, true));
             assert_eq!(tray_msg(&add(w2, 4, "My App")), (true, true)); // distinct live window stays separate
             assert_eq!(tray_msg(&add(w, 5, "")), (true, true)); // empty tooltips stay separate
             assert_eq!(tray_msg(&add(w, 6, "")), (true, true));
-            assert_eq!(TAPPS.with_borrow(|t| t.len()), 5);
+            assert_eq!(TAPPS.with_borrow(|t| t.len()), 6);
             TAPPS.set(Vec::new());
             DestroyWindow(w);
             DestroyWindow(w2);
@@ -551,7 +575,7 @@ mod tray_cases {
             let prior_bar = BAR.swap(bar as isize, Relaxed);
             let prior_fly = TRAYFLY.replace(overflow);
             TAPPS.set(vec![TIcon { hwnd: bar, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0,
-                hidden: false, standard_tip: false, tip: String::new(), key: "fixture".into(), overflow_key: "7:fixture".into() }]);
+                hidden: false, standard_tip: false, tip: String::new(), key: "fixture".into(), visibility_key: "7:fixture".into(), overflow_key: "7:fixture".into() }]);
             let query = |op: u32| {
                 let mut data = [0; 40];
                 data[4..8].copy_from_slice(&op.to_le_bytes());

@@ -160,7 +160,7 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             }
             if let Some(i) = cell {
                 let (owner, cb, ver, key) = TAPPS.with_borrow(|icons| {
-                    let t = &icons[i]; ((t.hwnd, t.uid, t.guid), t.cb, t.ver, t.overflow_key.clone())
+                    let t = &icons[i]; ((t.hwnd, t.uid, t.guid), t.cb, t.ver, t.visibility_key.clone())
                 });
                 // middle-click, or Ctrl+left for touchpads without a middle button
                 if msg == WM_MBUTTONDOWN || (msg == WM_LBUTTONDOWN && GetAsyncKeyState(VK_CONTROL as i32) < 0) {

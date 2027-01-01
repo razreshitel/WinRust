@@ -47,7 +47,7 @@ pub(super) fn ordered(keys: &mut Vec<String>, order: Vec<String>) {
 
 pub(super) fn base_key(exe: &str, uid: u32, guid: [u8; 16]) -> String {
     if guid != [0; 16] { return format!("{:032x}", u128::from_be_bytes(guid)); }
-    if exe.rsplit('\\').next() == Some("intelgraphicssoftware.exe") { exe.to_owned() } else { format!("{uid}:{exe}") }
+    format!("{uid}:{exe}")
 }
 
 /// Decode registry GUID.
@@ -120,6 +120,8 @@ mod tests {
         assert_eq!(base_key(PATH, 0, guid), "73ae2078e323294282c1e41cb67d5b9c");
         assert!(guid_bytes("{00000000-0000-0000-0000-000000000000}").is_none());
         assert!(guid_bytes("invalid").is_none());
+        let intel = r"c:\intel\intelgraphicssoftware.exe";
+        assert_ne!(base_key(intel, 1, [0; 16]), base_key(intel, 2, [0; 16]));
         let mut keys = vec![EXE.into(), "-3:a.exe".into()];
         ordered(&mut keys, vec!["2:a.exe".into(), "1:a.exe".into()]);
         assert_eq!(rank(&keys, EXE, "2:a.exe", false), Some(0));

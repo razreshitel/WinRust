@@ -77,7 +77,7 @@ fn shown_file() -> PathBuf {
 }
 
 fn kept(icon: &TIcon, shown: &[String], all: bool) -> bool {
-    prefs::rank(shown, &icon.key, &icon.overflow_key, all).is_some()
+    prefs::rank(shown, &icon.key, &icon.visibility_key, all).is_some()
 }
 
 /// Indices into TAPPS of the icons kept on the bar; the rest live in the chevron flyout ("every icon" keeps none there).
@@ -92,7 +92,7 @@ pub(crate) fn bar_idx() -> Vec<usize> {
         }
         // Look up each rank once. The registration index breaks ties for duplicate and unsaved keys.
         let mut ranked: Vec<_> = visible.filter_map(|(i, icon)| {
-            prefs::rank(shown, &icon.key, &icon.overflow_key, all).map(|rank| (rank, i))
+            prefs::rank(shown, &icon.key, &icon.visibility_key, all).map(|rank| (rank, i))
         }).collect();
         ranked.sort_unstable();
         ranked.into_iter().map(|(_, i)| i).collect()
@@ -117,7 +117,7 @@ fn move_registered(cur: &mut Vec<String>, keys: impl IntoIterator<Item = String>
 /// A tray icon dragged onto another one on the bar.
 pub(crate) fn drag_shown(key: &str, target: &str) {
     let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
-    let mut keys: Vec<String> = TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].overflow_key.clone()).collect());
+    let mut keys: Vec<String> = TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].visibility_key.clone()).collect());
     if !keys.iter().any(|k| k == key) || !keys.iter().any(|k| k == target) { return; }
     move_key(&mut keys, key, target);
     prefs::ordered(&mut cur, keys);
@@ -197,25 +197,40 @@ impl OverflowOrder {
     }
 }
 
+pub(super) fn visibility_key(icons: &mut [TIcon], exe: &str, uid: u32, guid: [u8; 16], hwnd: HWND, skip: Option<usize>) -> String {
+    if guid != [0; 16] { return prefs::base_key(exe, uid, guid); }
+    if exe.is_empty() { return format!("\0{uid}:{:x}", hwnd as usize); }
+    let base = prefs::base_key(exe, uid, guid);
+    let instance = |h: HWND| format!("{base}\0{:x}", h as usize);
+    let mut ambiguous = false;
+    for (i, t) in icons.iter_mut().enumerate() {
+        if Some(i) != skip && t.visibility_key.split('\0').next() == Some(base.as_str()) {
+            ambiguous = true;
+            if t.visibility_key == base { t.visibility_key = instance(t.hwnd); }
+        }
+    }
+    if ambiguous { instance(hwnd) } else { base }
+}
+
 /// No restart-stable identity exists for identical non-GUID instances. Keep those distinct only for this run.
 pub(super) fn overflow_key(icons: &mut [TIcon], exe: &str, uid: u32, guid: [u8; 16], hwnd: HWND) -> String {
     if guid != [0; 16] { return format!("{:032x}", u128::from_be_bytes(guid)); }
     if exe.is_empty() { return format!("\0{uid}:{:x}", hwnd as usize); }
-    let base = prefs::base_key(exe, uid, guid);
-    let instance = |h: HWND| format!("{base}\0{:x}", h as usize);
+    let base = if exe.rsplit('\\').next() == Some("intelgraphicssoftware.exe") { exe.to_owned() } else { prefs::base_key(exe, uid, guid) };
+    let instance = |h: HWND, id: u32| format!("{base}\0{id}:{:x}", h as usize);
     let mut ambiguous = false;
     for t in icons {
         if t.overflow_key.split('\0').next() == Some(base.as_str()) {
             ambiguous = true;
             if t.overflow_key == base {
-                t.overflow_key = instance(t.hwnd);
+                t.overflow_key = instance(t.hwnd, t.uid);
                 OVER_ORDER.with_borrow_mut(|order| {
                     if let Some(old) = order.keys.iter_mut().find(|k| **k == base) { old.clone_from(&t.overflow_key); }
                 });
             }
         }
     }
-    if ambiguous { return instance(hwnd); }
+    if ambiguous { return instance(hwnd, uid); }
     // All previous instances may have exited between drags. Claim their first position, discard stale handles.
     OVER_ORDER.with_borrow_mut(|order| {
         let mut first = true;
@@ -277,7 +292,7 @@ pub(crate) fn reset_shown() {
 pub(crate) fn toggle_shown(key: &str) {
     let all = show_all_icons();
     let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
-    let Some(was) = TAPPS.with_borrow(|t| t.iter().find(|x| !x.hidden && x.overflow_key == key).map(|x| kept(x, &cur, all))) else { return; };
+    let Some(was) = TAPPS.with_borrow(|t| t.iter().find(|x| !x.hidden && x.visibility_key == key).map(|x| kept(x, &cur, all))) else { return; };
     if all {
         i18n::style::set_tray_all(false);
         prefs::leave_all(&mut cur);
@@ -297,7 +312,7 @@ pub(crate) fn choice_rows(shown: &[String], all: bool) -> Vec<(String, String, b
             (if tip.is_empty() { y.key.as_str() } else { tip }) == name
         }).count() > 1;
         let label = if duplicate || name.is_empty() { format!("{name} ({})", i + 1) } else { name.to_owned() };
-        (x.overflow_key.clone(), label, kept(x, shown, all))
+        (x.visibility_key.clone(), label, kept(x, shown, all))
     }).collect())
 }
 
