@@ -1,4 +1,4 @@
-use super::*; use super::pick::chosen; use super::inflate::{bad, inflate}; use super::names::decode_name; use super::write::{U32_MAX, from_dos, set_mtime}; use std::{fs, io::{self, BufWriter, Read, Seek, SeekFrom}, path::{Component, Path, PathBuf}, time::{UNIX_EPOCH}};
+use super::*; use super::pick::chosen; use super::inflate::{bad, inflate}; use super::names::decode_name; use super::write::{U32_MAX, from_dos}; use std::{fs, io::{self, BufWriter, Read, Seek, SeekFrom}, path::{Component, Path, PathBuf}, time::{UNIX_EPOCH}};
 // ---------- ZIP container: reading ----------
 
 use std::borrow::Cow;
@@ -265,7 +265,7 @@ fn unpack(archive: &Path, out: &Path, names: Option<&[String]>, total: impl FnOn
         }
     }
     for (p, t) in dirs.into_iter().rev().filter_map(|(p, t)| Some((p, t?))) {
-        if let Ok(_guards) = Made::guard_dirs(out, &p) { set_mtime(&p, t); }
+        let _ = Made::set_dir_mtime(out, &p, t);
     }
     Ok(())
 }

@@ -32,10 +32,26 @@ impl Made {
     fn dirs(&mut self, root: &Path, dir: &Path, create: bool) -> io::Result<Vec<fs::File>> {
         let rel = dir.strip_prefix(root).map_err(|_| io::ErrorKind::InvalidInput)?;
         let mut path = root.to_owned();
+        let mut chain = vec![path.clone()];
+        // The destination may itself have missing parents (temporary archive views or nested extraction targets).
+        // Guard the nearest existing ancestor, then create and record each missing directory from there.
+        if create {
+            let mut ancestor = root;
+            while crate::exact::symlink_metadata(ancestor).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+                let Some(parent) = ancestor.parent().filter(|p| !p.as_os_str().is_empty()) else { break; };
+                chain.push(parent.to_owned());
+                ancestor = parent;
+            }
+            chain.reverse();
+        }
+        let cleanup_root = chain[0].clone();
+        for part in rel.components() {
+            let Component::Normal(n) = part else { return Err(io::ErrorKind::InvalidInput.into()); };
+            path.push(n);
+            chain.push(path.clone());
+        }
         let mut guards = Vec::new();
-        for part in std::iter::once(None).chain(rel.components().map(Some)) {
-            if let Some(Component::Normal(n)) = part { path.push(n); }
-            else if part.is_some() { return Err(io::ErrorKind::InvalidInput.into()); }
+        for path in chain {
             let mut created = false;
             if create {
                 match crate::exact::create_dir(&path) {
@@ -46,7 +62,7 @@ impl Made {
             }
             let file = open(&path, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)?;
             if !file.metadata()?.is_dir() { return Err(io::Error::other("archive destination is not a directory")); }
-            if created { self.record(root, &path, &file); }
+            if created { self.record(&cleanup_root, &path, &file); }
             guards.push(file);
         }
         Ok(guards)
@@ -74,6 +90,16 @@ impl Made {
 
     pub fn guard_dirs(root: &Path, dir: &Path) -> io::Result<Vec<fs::File>> {
         Self::default().dirs(root, dir, false)
+    }
+
+    pub fn set_dir_mtime(root: &Path, dir: &Path, time: std::time::SystemTime) -> io::Result<()> {
+        let _guards = if dir == root { Vec::new() } else {
+            Self::guard_dirs(root, dir.parent().ok_or(io::ErrorKind::InvalidInput)?)?
+        };
+        // Use the no-follow target handle for timestamp writes; a read-only guard would deny a second write handle.
+        let file = open(dir, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
+        if !file.metadata()?.is_dir() { return Err(io::ErrorKind::InvalidInput.into()); }
+        file.set_modified(time)
     }
 
     pub fn read_file(&self, root: &Path, path: &Path) -> io::Result<(fs::File, Vec<fs::File>)> {
@@ -120,6 +146,23 @@ mod tests {
         fs::remove_dir(&link).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn nested_destination_parents_are_guarded_and_removed_only_if_owned() {
+        let base = std::env::temp_dir().join(format!("rx-made-parent-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let out = base.join("missing").join("nested");
+        let mut made = Made::default();
+        let (_, f, guards) = made.create_file(&out, out.join("file.txt")).unwrap();
+        assert!(fs::rename(base.join("missing"), base.join("renamed")).is_err());
+        drop((f, guards));
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        Made::set_dir_mtime(&out, &out, stamp).unwrap();
+        assert_eq!(fs::metadata(&out).unwrap().modified().unwrap(), stamp);
+        made.remove();
+        assert!(!base.join("missing").exists());
+        fs::remove_dir(base).unwrap();
+    }
+
     #[test]
     fn cancellation_keeps_replaced_and_foreign_files() {
         let root = std::env::temp_dir().join(format!("rx-made-{}", std::process::id()));

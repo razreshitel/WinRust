@@ -4,7 +4,7 @@
 //! shortcut: libarchive does not compare every check sum (not that of a file stored in a RAR without packing, nor gzip's), so
 //! such damage goes unnoticed here as it does in tar.exe.
 use super::*;
-use crate::{exact as fs, zipx::{Made, mark, safe_path, set_mtime}};
+use crate::{exact as fs, zipx::{Made, mark, safe_path}};
 use std::{ffi::{CStr, c_char, c_int, c_void}, io::Write, path::{Path, PathBuf}, sync::{OnceLock, atomic::Ordering::Relaxed}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use windows_sys::{Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}, w};
 
@@ -173,7 +173,7 @@ fn unpack(archive: &Path, out: &Path, p: &Progress, utf8: bool, shown: &mut i64,
         }
         if let Some(t) = time { let _ = f.set_modified(t); }
     }
-    for (d, t) in dirs.into_iter().rev() { if let Ok(_guards) = Made::guard_dirs(out, &d) { set_mtime(&d, t); } } // writing into a folder changes its time
+    for (d, t) in dirs.into_iter().rev() { let _ = Made::set_dir_mtime(out, &d, t); } // writing into a folder changes its time
     if links > 0 { return Err(links_left_out(links)); }
     Ok(true)
 }
