@@ -251,7 +251,7 @@ pub(crate) fn attention_on_bar(mon: isize) -> bool {
 }
 
 pub(crate) fn blink_pending() -> bool {
-    attention_mode().needs_timer(FLASH.with_borrow(|f| !f.is_empty()))
+    attention_mode().needs_timer(FLASH.with_borrow(|f| f.iter().any(|&w| attention::filter::allowed(w))))
 }
 
 pub(crate) unsafe fn redraw_attention(hwnd: HWND) {
@@ -287,6 +287,7 @@ pub(crate) unsafe fn pid_of(w: HWND) -> u32 {
 pub(crate) fn flashing_in(wins: &[HWND]) -> bool {
     FLASH.with_borrow(|f| {
         f.iter().any(|&w| {
+            if !attention::filter::allowed(w) { return false; }
             wins.contains(&w) || {
                 let pw = unsafe { pid_of(w) };
                 pw != 0 && wins.iter().any(|&x| unsafe { pid_of(x) } == pw)
@@ -298,5 +299,5 @@ pub(crate) fn flashing_in(wins: &[HWND]) -> bool {
 /// A tray icon (by index into TAPPS) flashes when its owning process has a flashing window.
 pub(crate) fn tray_flashing(ix: usize) -> bool {
     let pid = TAPPS.with_borrow(|t| t.get(ix).map_or(0, |ti| unsafe { pid_of(ti.hwnd) }));
-    pid != 0 && FLASH.with_borrow(|f| f.iter().any(|&w| unsafe { pid_of(w) } == pid))
+    pid != 0 && FLASH.with_borrow(|f| f.iter().any(|&w| attention::filter::allowed(w) && unsafe { pid_of(w) } == pid))
 }

@@ -251,6 +251,7 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             if wp == 1 && BAR.load(Relaxed) == hwnd as isize && i18n::style::atmos::changed() {
                 PostMessageW(hwnd, i18n::style::msg(), 0, 0);
             }
+            if wp == 1 && BAR.load(Relaxed) == hwnd as isize && opt(Opt::AttentionAllowlist) != 0 && attention::filter::reload() { sync_attention(hwnd); }
             poll_style_change(hwnd); // catches direct style.txt / glass.txt edits without broadcast
             second::follow_hidden(); // a display taken off or put back on the list in rust-settings
             outside_click::sweep(); // expire a swallowed outside-click whose button-up was lost

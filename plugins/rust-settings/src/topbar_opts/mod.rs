@@ -87,6 +87,7 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (111, "topbar-record-autocopy.txt", false),
     (112, winrust_common::startmenu::IGNORE_DOUBLE_WIN_FILE, false),
     (113, "topbar-no-repeat-group-menu.txt", true),
+    (114, "topbar-attention-filter.txt", false),
 ];
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
