@@ -241,10 +241,13 @@ mod tests {
     fn ending_a_process_that_has_gone_is_no_failure() {
         use std::os::windows::process::CommandExt;
         let mut child = std::process::Command::new("cmd.exe").args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
-        assert!(end(child.id()));
+        let born = process_usage()[&child.id()].born;
+        assert!(!end(child.id(), born + 1), "a stale identity must not end the child");
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(end(child.id(), born));
         child.wait().unwrap();
-        assert!(end(child.id()), "our handle still keeps the PID");
-        assert!(end(u32::MAX - 3), "no such PID");
+        assert!(end(child.id(), born), "our handle still keeps the PID");
+        assert!(end(u32::MAX - 3, born), "no such PID");
     }
 
     #[test]

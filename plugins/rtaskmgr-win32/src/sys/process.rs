@@ -36,7 +36,11 @@ fn allowed_identity(born: u64, actual: Option<u64>, critical: Option<bool>, name
 }
 
 fn with_selected<T>(pid: u32, born: u64, access: u32, f: impl FnOnce(HANDLE) -> T) -> Result<T, u32> {
-    use winapi::{shared::winerror::ERROR_INVALID_DATA, um::errhandlingapi::GetLastError};
+    with_selected_or_gone(pid, born, access, None, f)
+}
+
+fn with_selected_or_gone<T>(pid: u32, born: u64, access: u32, gone: Option<T>, f: impl FnOnce(HANDLE) -> T) -> Result<T, u32> {
+    use winapi::{shared::winerror::ERROR_INVALID_DATA, um::{errhandlingapi::GetLastError, synchapi::WaitForSingleObject}};
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn IsProcessCritical(h: HANDLE, result: *mut i32) -> i32;
@@ -45,6 +49,12 @@ fn with_selected<T>(pid: u32, born: u64, access: u32, f: impl FnOnce(HANDLE) -> 
     unsafe {
         let h = OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() { return Err(GetLastError()); }
+        let actual = live_birth(h);
+        // A signaled exact process is already gone, even if its image or critical flag is no longer queryable.
+        if actual == Some(born) && let Some(value) = gone && WaitForSingleObject(h, 0) == 0 {
+            CloseHandle(h);
+            return Ok(value);
+        }
         let mut critical = 0;
         let critical = (IsProcessCritical(h, &mut critical) != 0).then_some(critical != 0);
         let mut path = vec![0u16; 32768];
@@ -52,7 +62,7 @@ fn with_selected<T>(pid: u32, born: u64, access: u32, f: impl FnOnce(HANDLE) -> 
         let name = (winapi::um::winbase::QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len) != 0)
             .then(|| String::from_utf16_lossy(&path[..len as usize]));
         let name = name.as_deref().and_then(|p| p.rsplit(['\\', '/']).next());
-        let result = if allowed_identity(born, live_birth(h), critical, name) { Ok(f(h)) } else { Err(ERROR_INVALID_DATA) };
+        let result = if allowed_identity(born, actual, critical, name) { Ok(f(h)) } else { Err(ERROR_INVALID_DATA) };
         CloseHandle(h);
         result
     }
@@ -264,7 +274,7 @@ pub fn kill(pid: u32) -> bool {
 pub fn end(pid: u32, born: u64) -> bool {
     use winapi::{shared::winerror::ERROR_INVALID_PARAMETER, um::{processthreadsapi::TerminateProcess, synchapi::WaitForSingleObject, winnt::{PROCESS_TERMINATE, SYNCHRONIZE}}};
     winrust_common::mem::enable_privilege("SeDebugPrivilege"); // an administrator may end other accounts' processes, as taskkill /F does
-    with_selected(pid, born, PROCESS_TERMINATE | SYNCHRONIZE, |h| unsafe { TerminateProcess(h, 1) != 0 || WaitForSingleObject(h, 0) == 0 })
+    with_selected_or_gone(pid, born, PROCESS_TERMINATE | SYNCHRONIZE, Some(true), |h| unsafe { TerminateProcess(h, 1) != 0 || WaitForSingleObject(h, 0) == 0 })
         .unwrap_or_else(|e| e == ERROR_INVALID_PARAMETER) // no such PID
 }
 
