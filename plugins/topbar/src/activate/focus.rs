@@ -248,29 +248,30 @@ pub(super) unsafe fn last_active_in(wins: &[HWND], fg: Option<HWND>) -> Option<H
     alt_order::switcher_order(&with_topmost, fg).into_iter().next()
 }
 
-/// Handles left-click on a grouped taskbar button when `Opt::GroupClick` is enabled.
-/// Returns `true` if handled, or `false` to fall back to the default preview/menu behavior.
-pub(crate) unsafe fn click_group(wins: &[HWND]) -> bool {
-    let Some(mode) = grouping::GroupClickMode::from_opt(opt(Opt::GroupClick)) else {
-        return false;
-    };
+pub(crate) unsafe fn click_group(wins: &[HWND], default_cycles: bool) -> grouping::GroupClickResult {
+    use grouping::GroupClickResult::*;
+    let mode = grouping::GroupClickMode::from_opt(opt(Opt::GroupClick));
     let fg = GetForegroundWindow();
     let fg_opt = (!fg.is_null()).then_some(fg);
     let active_fg = fg_opt.filter(|&w| !needs_restore(w));
+    if grouping::repeat_group_menu(mode, wins, active_fg, default_cycles, opt(Opt::NoRepeatGroupMenu) == 0) {
+        return ShowChooser;
+    }
+    let Some(mode) = mode else { return Default; };
     let last = last_active_in(wins, fg_opt);
     // Pinned app buttons populate `wins` in EnumWindows Z-order, which shifts after every foreground change;
     // sort a local copy by HWND so Cycle visits every window instead of alternating between the top two.
     let mut ordered: Vec<HWND> = wins.to_vec();
     ordered.sort_unstable_by_key(|&w| w as usize);
     match grouping::group_click_action(mode, &ordered, active_fg, last) {
-        None => false,
+        None => Default,
         Some(grouping::GroupClickAction::Minimize(w)) if !here::away(w) => {
             minimize(w);
-            true
+            Handled
         }
         Some(grouping::GroupClickAction::Minimize(w) | grouping::GroupClickAction::Focus(w)) => {
             here::bring_here(w);
-            true
+            Handled
         }
     }
 }

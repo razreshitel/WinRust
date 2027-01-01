@@ -86,6 +86,7 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (110, "topbar-no-tray-line.txt", false), // 1: no hairline between the app buttons and the tray side
     (111, "topbar-record-autocopy.txt", false),
     (112, winrust_common::startmenu::IGNORE_DOUBLE_WIN_FILE, false),
+    (113, "topbar-no-repeat-group-menu.txt", true),
 ];
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
@@ -352,6 +353,22 @@ mod tests {
         let &(_, file, inv) = FLAGS.iter().find(|f| f.0 == 89).unwrap();
         assert_eq!(file, "topbar-shot-autocopy.txt");
         assert!(!inv);
+        assert_eq!(read_opt_in(&dir, file), None);
+        write_opt_in(&dir, file, 1);
+        assert_eq!(read_opt_in(&dir, file), Some(1));
+        write_opt_in(&dir, file, 0);
+        assert_eq!(read_opt_in(&dir, file), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeat_group_menu_defaults_on_and_persists() {
+        let dir = std::env::temp_dir().join(format!("wr_repeat_group_menu_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let &(_, file, inv) = FLAGS.iter().find(|f| f.0 == 113).unwrap();
+        assert_eq!(file, "topbar-no-repeat-group-menu.txt");
+        assert!(inv);
         assert_eq!(read_opt_in(&dir, file), None);
         write_opt_in(&dir, file, 1);
         assert_eq!(read_opt_in(&dir, file), Some(1));

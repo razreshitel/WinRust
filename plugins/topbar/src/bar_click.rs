@@ -167,9 +167,9 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                 // several windows of one app: pick which one (the same list the right-click menu opens with)
                 (Some(_), true) if wins.len() > 1 => {
                     clear_toggle();
-                    if !click_group(&wins) {
+                    if click_group(&wins, false) != grouping::GroupClickResult::Handled {
                         let bar = BAR.load(Relaxed) as HWND;
-                        if opt(Opt::MenuClick) != 0 || !thumbs::show_preview(h, tip_cx(&bar_layout(bar), h)) {
+                        if grouping::group_chooser_needs_menu(opt(Opt::MenuClick) == 0, || thumbs::show_preview(h, tip_cx(&bar_layout(bar), h))) {
                             app_menu(bar, h); // (#358)
                         }
                     }

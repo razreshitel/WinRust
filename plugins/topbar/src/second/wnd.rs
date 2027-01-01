@@ -61,13 +61,29 @@ pub(super) unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
             }
             let wins = wins_here(hwnd, i);
             match msg {
-                // several windows: honor GroupClick if set, otherwise cycle (the list menu belongs to the primary bar)
                 WM_LBUTTONDOWN if wins.len() > 1 => {
+                    use crate::grouping::GroupClickResult::*;
                     clear_toggle();
-                    if !crate::click_group(&wins) {
-                        if let Some(w) = crate::buttons::next_in_group(&wins, GetForegroundWindow()) {
-                            here::bring_here(w);
+                    match crate::click_group(&wins, true) {
+                        ShowChooser => {
+                            let cx = at_monitor(hwnd, || {
+                                let center = if crate::mac_dock() { dock::button_cx(hwnd, i) } else { button_cx(hwnd, i) };
+                                center.unwrap_or_else(|| {
+                                    let mut p: POINT = zeroed();
+                                    GetCursorPos(&mut p);
+                                    if vert() { p.y } else { p.x }
+                                })
+                            });
+                            if crate::grouping::group_chooser_needs_menu(crate::opt(crate::Opt::MenuClick) == 0, || crate::thumbs::show_preview_on(hwnd, i, cx, wins)) {
+                                app_menu_on(hwnd, i, Some((cx, hwnd, at_top())));
+                            }
                         }
+                        Default => {
+                            if let Some(w) = crate::buttons::next_in_group(&wins, GetForegroundWindow()) {
+                                here::bring_here(w);
+                            }
+                        }
+                        Handled => {}
                     }
                 }
                 // idle here but maybe open elsewhere: launch, and never touch that monitor's windows

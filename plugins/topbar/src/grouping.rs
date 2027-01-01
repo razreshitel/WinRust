@@ -65,6 +65,29 @@ impl GroupClickMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GroupClickResult {
+    Handled,
+    Default,
+    ShowChooser,
+}
+
+pub(crate) fn repeat_group_menu<T: Copy + PartialEq>(
+    mode: Option<GroupClickMode>,
+    wins: &[T],
+    active_fg: Option<T>,
+    default_cycles: bool,
+    enabled: bool,
+) -> bool {
+    enabled && wins.len() > 1
+        && (mode == Some(GroupClickMode::Cycle) || (mode.is_none() && default_cycles))
+        && active_fg.is_some_and(|w| wins.contains(&w))
+}
+
+pub(crate) fn group_chooser_needs_menu(previews: bool, show_preview: impl FnOnce() -> bool) -> bool {
+    !previews || !show_preview()
+}
+
 /// What left-clicking a grouped taskbar button should do when `GroupClickMode` is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupClickAction<T> {
@@ -92,6 +115,38 @@ pub(crate) fn group_click_action<T: Copy + PartialEq>(
             None => GroupClickAction::Focus(target),
         },
     })
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    #[test]
+    fn chooser_uses_menu_when_previews_are_disabled_or_unavailable() {
+        assert!(group_chooser_needs_menu(false, || panic!("preview must not open")));
+        assert!(!group_chooser_needs_menu(true, || true));
+        assert!(group_chooser_needs_menu(true, || false));
+    }
+
+    #[test]
+    fn repeat_click_chooser_preserves_first_click_and_minimize() {
+        let wins = [1, 2, 3];
+        for default_cycles in [false, true] {
+            for mode in [None, Some(GroupClickMode::Cycle), Some(GroupClickMode::Minimize)] {
+                for enabled in [false, true] {
+                    let expected = enabled && (mode == Some(GroupClickMode::Cycle)
+                        || (mode.is_none() && default_cycles));
+                    assert_eq!(repeat_group_menu(mode, &wins, Some(2), default_cycles, enabled), expected);
+                    assert!(!repeat_group_menu(mode, &wins, None, default_cycles, enabled));
+                    assert!(!repeat_group_menu(mode, &wins, Some(4), default_cycles, enabled));
+                    assert!(!repeat_group_menu(mode, &[1], Some(1), default_cycles, enabled));
+                    assert!(!repeat_group_menu(mode, &[], Some(1), default_cycles, enabled));
+                }
+            }
+        }
+        assert_eq!(group_click_action(GroupClickMode::Cycle, &wins, Some(2), Some(2)),
+            Some(GroupClickAction::Focus(3)));
+    }
 }
 
 #[cfg(test)]
