@@ -33,7 +33,7 @@ fn numeric_file_mode(o: Opt, read: std::io::Result<String>, previous: Option<u32
     if matches!(o, Opt::Attention) { return Some(attention_file_mode(read, previous)); }
     match read {
         Ok(s) => s.trim_start_matches('\u{feff}').trim().parse::<u32>().ok()
-            .filter(|&v| !matches!(o, Opt::OwnMonitor) || v <= 1).or(previous),
+            .filter(|&v| !matches!(o, Opt::OwnMonitor) || v <= 2).or(previous),
         // Missing files intentionally mean defaults (reset/import); access failures must not erase a live preference.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => previous,
@@ -196,7 +196,7 @@ pub(crate) unsafe fn win_title(w: HWND) -> String {
 }
 
 pub(crate) fn set_runtime_file_opt(o: Opt, v: u32) -> bool {
-    let valid = match o { Opt::Attention => v <= 2, Opt::OwnMonitor => v <= 1, _ => false };
+    let valid = match o { Opt::Attention | Opt::OwnMonitor => v <= 2, _ => false };
     if !valid { return false; }
     let f = appdata_file(OPTS[o as usize].1);
     if winrust_common::user_fs::write_atomic(&f, v.to_string()).is_err() { return false; }
@@ -376,7 +376,8 @@ mod tests {
         assert_eq!(next[Opt::OwnMonitor as usize], 1);
         assert_eq!(next[Opt::PreviewDelay as usize], 2);
         assert_eq!(next[Opt::Attention as usize], 2);
-        assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("2".into()), Some(1)), Some(1));
+        assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("2".into()), Some(1)), Some(2));
+        assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("3".into()), Some(2)), Some(2));
         assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("0".into()), Some(1)), Some(0));
         assert_eq!(numeric_file_mode(Opt::OwnMonitor, Err(ErrorKind::NotFound.into()), Some(1)), None);
         assert_eq!(numeric_file_mode(Opt::OwnMonitor, Ok("\u{feff}1\r\n".into()), None), Some(1));

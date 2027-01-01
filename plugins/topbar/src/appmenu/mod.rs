@@ -38,6 +38,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Caption,
     }
     let (wins, pin, bicon) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin, b.icon)).unwrap_or((vec![], None, null_mut())));
+    let wins = if let Some((_, bar, _)) = on { crate::second::wins_here(bar, h) } else { wins };
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
     let store = wins.first().filter(|_| is_app_frame(&exe)).and_then(|&w| store_window_id(w));
     // Snapshot the pin before calling the shell. A pin can move or disappear while the menu is open.

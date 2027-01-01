@@ -252,9 +252,19 @@ pub use monitors::others;
 pub(crate) use layout::{button_at_cursor, tray_icon_rects};
 pub(crate) use monitors::{drifted, invalidate, invalidate_widgets, keep_bar_awake, own_work_area, release, repair_work_areas, reserved_work_area, restore_work_areas, sync, update};
 
+pub(crate) use wnd::wins_here;
+
+pub(crate) unsafe fn app_button_indices(bar: HWND) -> Vec<usize> {
+    if crate::mac_dock() { dock::as_dock(bar, |indices| indices.to_vec()) } else { layout::shown(bar) }
+}
+
 /// Where button `i` is on the bar of `w`'s monitor, on screen: a window there minimizes into it. None on the main bar's monitor.
 pub(crate) unsafe fn button_rect(w: HWND, i: i32) -> Option<RECT> {
-    let bar = bar_on(&bars(), crate::mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)))?;
+    let mon = crate::mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
+    let bar = bar_on(&bars(), mon)?;
+    let i = if crate::opt(crate::Opt::OwnMonitor) == 2 {
+        BTNS.with_borrow(|btns| btns.iter().position(|b| b.mon == mon && b.wins.contains(&w))).map(|i| i as i32).unwrap_or(i)
+    } else { i };
     let c = at_monitor(bar, || if crate::mac_dock() { dock::button_cx(bar, i) } else { wnd::button_cx(bar, i) })?;
     Some(button_box(dock::stands(bar), c, vert()))
 }

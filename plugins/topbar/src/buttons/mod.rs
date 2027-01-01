@@ -27,6 +27,23 @@ pub(crate) use status::{on_power_broadcast, refresh, refresh_windows, refresh_st
 pub(crate) use status::win_meta;
 pub(crate) use toast_gate::{ToastMode, detect_native_toast_host, should_poll_native_toast_host, should_poll_notifs, should_pop_toasts, toast_enabled, toast_mode_from_opt};
 
+fn distinct_windows(btns: &[Btn]) -> Vec<HWND> {
+    let mut seen = std::collections::HashSet::new();
+    btns.iter().flat_map(|b| b.wins.iter().copied()).filter(|w| seen.insert(*w)).collect()
+}
+
+pub(crate) fn listed_windows() -> Vec<HWND> {
+    BTNS.with_borrow(|b| distinct_windows(b))
+}
+
+#[cfg(test)]
+#[test]
+fn copied_monitor_buttons_do_not_duplicate_windows_globally() {
+    let (a, b, c) = (1usize as HWND, 2usize as HWND, 3usize as HWND);
+    let button = |mon, wins| Btn { pin: None, wins, icon: null_mut(), mon, title: String::new() };
+    assert_eq!(distinct_windows(&[button(0, vec![b, a]), button(0, vec![c]), button(-2, vec![a]), button(3, vec![b, c])]), [b, a, c]);
+}
+
 /// Reads an already-cached window icon by lower-case AUMID without querying COM or window messages.
 pub(crate) fn cached_meta_icon(aumid_lower: &str) -> Option<HICON> {
     META.with_borrow(|m| {

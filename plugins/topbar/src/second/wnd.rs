@@ -36,10 +36,12 @@ pub(super) unsafe fn panel(hwnd: HWND, kind: fly::Kind) {
 }
 
 /// The windows button `i` stands for on this bar.
-pub(super) unsafe fn wins_here(hwnd: HWND, i: i32) -> Vec<HWND> {
-    let mut wins = BTNS.with_borrow(|b| b.get(i as usize).map(|b| b.wins.clone())).unwrap_or_default();
+pub(crate) unsafe fn wins_here(hwnd: HWND, i: i32) -> Vec<HWND> {
+    let (mut wins, mon) = BTNS.with_borrow(|b| b.get(i as usize).map(|b| (b.wins.clone(), b.mon))).unwrap_or_default();
     if crate::opt(crate::Opt::OwnMonitor) != 0 {
-        wins.retain(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+        if mon == 0 { return Vec::new(); }
+        let target = super::monitor_of(hwnd).unwrap_or_else(|| MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+        wins.retain(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == target);
     }
     wins
 }

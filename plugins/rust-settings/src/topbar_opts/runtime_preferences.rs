@@ -37,10 +37,13 @@ pub(super) fn set_attention(value: u32) {
     }
 }
 
-pub(super) fn own_monitor() -> bool { read(Preference::OwnMonitor).unwrap_or_else(|| read_opt("topbar-own-monitor.txt")) != 0 }
+pub(super) fn own_monitor() -> u32 {
+    let v = read(Preference::OwnMonitor).unwrap_or_else(|| read_opt("topbar-own-monitor.txt"));
+    if Preference::OwnMonitor.accepts(v) { v } else { 0 }
+}
 
-pub(super) fn toggle_own_monitor() {
-    let value = u32::from(!own_monitor());
+pub(super) fn set_own_monitor(value: u32) {
+    if !Preference::OwnMonitor.accepts(value) { return; }
     if write(Preference::OwnMonitor, value).is_none() { write_opt("topbar-own-monitor.txt", value, 0); }
 }
 

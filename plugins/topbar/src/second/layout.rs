@@ -140,13 +140,21 @@ pub(super) struct Entry {
 
 /// The BTNS indices a bar shows, Start (index 0) first. `own` is this bar's monitor with OwnMonitor on, None with it off.
 /// `no_start` leaves Start out, `no_pins` the pins with no window here; running buttons, pinned or not, always stay.
+#[cfg(test)]
 pub(super) fn pick(btns: &[Entry], own: Option<isize>, no_start: bool, no_pins: bool) -> Vec<usize> {
+    pick_mode(btns, own, no_start, no_pins, false)
+}
+
+pub(super) fn pick_mode(btns: &[Entry], own: Option<isize>, no_start: bool, no_pins: bool, primary_all: bool) -> Vec<usize> {
     // Start stays unless hidden; another button unless pins are hidden and it is a pin with no window here
     let keep = |i: usize| if i == 0 { !no_start } else { !(no_pins && btns[i].pin.is_some() && !btns[i].running) };
     let Some(m) = own else {
         // the primary bar's buttons, mirrored
         return (0..btns.len()).filter(|&i| keep(i)).collect();
     };
+    if m == 0 && primary_all {
+        return (!no_start).then_some(0).into_iter().chain((1..btns.len()).filter(|&i| !no_pins && btns[i].mon == 0 && btns[i].pin.is_some() && !btns[i].running)).collect();
+    }
     if m == 0 {
         // mon_id failed: keep the old pick exactly (the primary entries counted as this bar's own too)
         let idle = |&i: &usize| i > 0 && !no_pins && btns[i].mon == 0 && btns[i].pin.is_some() && !btns.iter().any(|o| o.mon == m && o.pin == btns[i].pin);
@@ -162,7 +170,7 @@ pub(super) fn pick(btns: &[Entry], own: Option<isize>, no_start: bool, no_pins: 
         if let Some(j) = local {
             out.push(j);
             used[j] = true;
-        } else if !no_pins {
+        } else if !no_pins && (!primary_all || !btns[i].running) {
             out.push(i);
         }
     }
@@ -177,7 +185,7 @@ pub(super) fn entries() -> Vec<Entry> {
 /// The BTNS indices this bar shows, Start first (unless hidden), and Search's slots (`SEARCH_SLOT`) next to Start.
 pub(super) unsafe fn shown(w: HWND) -> Vec<usize> {
     let own = if crate::opt(crate::Opt::OwnMonitor) != 0 { Some(crate::mon_id(super::monitor_of(w).unwrap_or_else(|| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)))) } else { None };
-    search::placed(pick(&entries(), own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0))
+    search::placed(pick_mode(&entries(), own, crate::opt(crate::Opt::SecondNoStart) != 0, crate::opt(crate::Opt::SecondNoPins) != 0, crate::opt(crate::Opt::OwnMonitor) == 2))
 }
 
 /// `row`'s `n` buttons as (x, width) each: none for an empty row.

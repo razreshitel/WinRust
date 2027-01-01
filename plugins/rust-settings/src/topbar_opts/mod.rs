@@ -51,7 +51,6 @@ const FLAGS: &[(usize, &str, bool)] = &[
     (30, "topbar-compact-stats.txt", false),
     (31, "topbar-no-drag-snap.txt", true),
     (105, "topbar-win-snap.txt", false),
-    (32, "topbar-own-monitor.txt", false),
     (33, "topbar-second-no-start.txt", true),
     (101, "topbar-second-no-search.txt", true),
     (34, "topbar-second-no-pins.txt", true),
@@ -225,7 +224,6 @@ pub(super) fn flag_state(id: u8) -> Option<bool> {
         0 => read_opt("topbar-island.txt") != 0,
         1 => island_hud_on(),
         18 => winrust_common::startmenu::load().layout == winrust_common::startmenu::StartLayout::Grid,
-        32 => runtime_preferences::own_monitor(),
         122 => winrust_common::style::style().is_win7() || read_opt("topbar-start-win7.txt") != 0,
         tiler::RING_FLAG => tiler::ring_state(),
         124 => winrust_common::topbar_config::claude_hooks_installed(),
@@ -258,7 +256,6 @@ pub(crate) fn toggle_flag(id: u8) {
         0 => write_opt("topbar-island.txt", (read_opt("topbar-island.txt") == 0) as u32, 0),
         1 => write_opt("topbar-island-quiet.txt", if island_hud_on() { 1 } else { 2 }, 0),
         18 => { let mut p = winrust_common::startmenu::load(); p.toggle_list(); if winrust_common::startmenu::save(p) { winrust_common::startmenu::broadcast(); } }
-        32 => runtime_preferences::toggle_own_monitor(),
         47 => write_opt("topbar-prtsc-region.txt", if read_opt("topbar-prtsc-region.txt") == 1 { 2 } else { 1 }, 0),
         49 => {
             let next = (read_opt("topbar-shot-no-clipboard.txt") == 0) as u32;
@@ -307,12 +304,17 @@ pub(crate) fn choice_value<const ID: u8>() -> String {
 }
 
 pub(crate) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
+    if id == 43 {
+        return (winrust_common::topbar_config::monitor_windows_modes().into_iter().map(str::to_owned).collect(),
+            Some(runtime_preferences::own_monitor() as usize));
+    }
     if matches!(id, 80..=84) { return enhancements::choices(id); }
     if toolbar::handles(id) { return toolbar::choices(id); }
     sections::choices(id)
 }
 
 pub(crate) fn choose(owner: HWND, id: u8, i: usize) {
+    if id == 43 { if i <= 2 { runtime_preferences::set_own_monitor(i as u32); } return; }
     if matches!(id, 80..=84) { return enhancements::choose(id, i); }
     if toolbar::handles(id) { return toolbar::choose(id, i); }
     sections::choose(owner, id, i);
@@ -546,6 +548,17 @@ mod tests {
         }
         assert!(editors::extra_choices(29).is_none());
         assert!(include_str!("editors.rs").contains("\"topbar-hide-slide.txt\""));
+    }
+
+    #[test]
+    fn monitor_window_choice_offers_all_three_modes() {
+        let (labels, sel) = choices(43);
+        assert_eq!(labels.len(), 3);
+        assert!(sel.is_some_and(|i| i < 3));
+        assert!(!FLAGS.iter().any(|&(_, file, _)| file == "topbar-own-monitor.txt"));
+        let windows = sections::rows_for(cards::TopbarView::Windows);
+        assert!(windows.iter().any(|r| matches!(r, Row::Cycle(_, _, Op::BarOpt(43)))));
+        assert!(include_str!("editors.rs").contains("\"topbar-own-monitor.txt\""));
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub(crate) fn window_flags(wins: &[HWND], pids: &[u32], all_pids: &[u32], flash:
 /// Per-window attention flags of `wins` for the preview cards, read from FLASH and all buttons' windows.
 pub(crate) fn flashing_windows(wins: &[HWND]) -> Vec<bool> {
     if wins.is_empty() { return Vec::new(); }
-    let all = BTNS.with_borrow(|b| b.iter().flat_map(|b| b.wins.iter().copied()).collect::<Vec<_>>());
+    let all = crate::buttons::listed_windows();
     let all_pids: Vec<u32> = all.iter().map(|&w| unsafe { pid_of(w) }).collect();
     let pids: Vec<u32> = wins.iter().map(|&w| unsafe { pid_of(w) }).collect();
     FLASH.with_borrow(|f| {

@@ -57,7 +57,7 @@ unsafe fn window_is_maximized_on(w: HWND, mon: windows_sys::Win32::Graphics::Gdi
 
 unsafe fn has_maximized_on(mon: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> bool {
     if mon.is_null() { return false; }
-    let wins: Vec<HWND> = BTNS.with_borrow(|btns| btns.iter().flat_map(|b| b.wins.iter().copied()).collect());
+    let wins = crate::buttons::listed_windows();
     if wins.into_iter().any(|w| window_is_maximized_on(w, mon, false)) {
         return true;
     }

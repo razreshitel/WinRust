@@ -47,7 +47,7 @@ pub(crate) fn refresh() {
 /// The buttons: on window events (win_event) and every few seconds as a safety net.
 pub(crate) fn refresh_windows() {
     refresh_buttons();
-    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w); mac::fit_app(w) }));
+    for w in crate::buttons::listed_windows() { unsafe { hide_stub(w); fit_normal(w); fit_restored(w); mac::fit_app(w) } }
 }
 
 /// Whether this 1 s status tick should poll the volume worker (always at startup, every 3 s while visible/active).

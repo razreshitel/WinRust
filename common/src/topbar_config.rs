@@ -12,7 +12,7 @@ pub enum RuntimePreference { Attention = 1, OwnMonitor = 2, DragPreviews = 3 }
 impl RuntimePreference {
     pub const ALL: [Self; 3] = [Self::Attention, Self::OwnMonitor, Self::DragPreviews];
     pub fn from_id(id: usize) -> Option<Self> { Self::ALL.into_iter().find(|&p| p as usize == id) }
-    pub fn accepts(self, value: u32) -> bool { value <= if self == Self::Attention { 2 } else { 1 } }
+    pub fn accepts(self, value: u32) -> bool { value <= if self == Self::DragPreviews { 1 } else { 2 } }
     pub fn property(self) -> &'static str { match self {
         Self::Attention => "WinRust.Topbar.AttentionMode",
         Self::OwnMonitor => "WinRust.Topbar.OwnMonitor",
@@ -22,6 +22,18 @@ impl RuntimePreference {
         let value = u32::try_from(raw.checked_sub(1)?).ok()?;
         self.accepts(value).then_some(value)
     }
+}
+
+pub fn monitor_windows_label() -> &'static str {
+    t!("Окна на панелях мониторов", "Windows on monitor bars", ja: "各モニターのタスクバーのウィンドウ", pt: "Janelas nas barras dos monitores", zh: "显示器任务栏中的窗口", cs: "Okna na lištách monitorů", es: "Ventanas en las barras de los monitores", de: "Fenster auf Monitorleisten", fr: "Fenêtres sur les barres des écrans", tr: "Monitör çubuklarında pencereler", tw: "顯示器工作列中的視窗", ko: "모니터 작업 표시줄의 창", uk: "Вікна на панелях моніторів", ar: "النوافذ على أشرطة الشاشات", pl: "Okna na paskach monitorów")
+}
+
+pub fn monitor_windows_modes() -> [&'static str; 3] {
+    [
+        t!("Все окна на каждой панели", "All windows on every bar", ja: "各バーにすべてのウィンドウ", pt: "Todas as janelas em cada barra", zh: "每个任务栏显示所有窗口", cs: "Všechna okna na každé liště", es: "Todas las ventanas en cada barra", de: "Alle Fenster auf jeder Leiste", fr: "Toutes les fenêtres sur chaque barre", tr: "Her çubukta tüm pencereler", tw: "每個工作列顯示所有視窗", ko: "모든 작업 표시줄에 모든 창", uk: "Усі вікна на кожній панелі", ar: "كل النوافذ على كل شريط", pl: "Wszystkie okna na każdym pasku"),
+        t!("Только окна своего монитора", "Only this monitor's windows", ja: "各モニターのウィンドウのみ", pt: "Só as janelas do próprio monitor", zh: "仅本显示器窗口", cs: "Pouze okna vlastního monitoru", es: "Solo ventanas de su monitor", de: "Nur Fenster des eigenen Monitors", fr: "Uniquement les fenêtres de son écran", tr: "Yalnızca kendi monitörünün pencereleri", tw: "僅本顯示器視窗", ko: "해당 모니터의 창만", uk: "Лише вікна свого монітора", ar: "نوافذ الشاشة الخاصة فقط", pl: "Tylko okna własnego monitora"),
+        t!("На основной все, на остальных свои", "All on main, local on others", ja: "メインにすべて、他は各モニターのみ", pt: "Todas na principal, locais nas demais", zh: "主任务栏显示全部，其他仅本屏", cs: "Na hlavní všechna, na ostatních místní", es: "Todas en la principal, locales en las demás", de: "Alle auf Hauptleiste, sonst eigene", fr: "Toutes sur la principale, locales ailleurs", tr: "Ana çubukta tümü, diğerlerinde yerel", tw: "主工作列顯示全部，其他僅本螢幕", ko: "기본에는 모든 창, 나머지는 해당 창만", uk: "На основній усі, на інших свої", ar: "الكل على الرئيسية، والمحلية على الأخرى", pl: "Wszystkie na głównym, lokalne na innych"),
+    ]
 }
 
 pub fn preference_request(id: usize, value: isize) -> Option<(RuntimePreference, u32)> {
@@ -76,7 +88,7 @@ mod tests {
     fn runtime_preference_contract_rejects_invalid_values() {
         use RuntimePreference::*;
         for p in RuntimePreference::ALL {
-            for v in 0..=if p == Attention { 2 } else { 1 } {
+            for v in 0..=if p == DragPreviews { 1 } else { 2 } {
                 assert_eq!(preference_request(p as usize, v as isize), Some((p, v)));
                 assert_eq!(p.decode(v as usize + 1), Some(v));
             }
@@ -86,7 +98,10 @@ mod tests {
         }
         assert_eq!(preference_request(0, 0), None);
         assert_eq!(preference_request(4, 0), None);
-        assert_eq!(preference_request(OwnMonitor as usize, 2), None);
+        assert_eq!(preference_request(OwnMonitor as usize, 2), Some((OwnMonitor, 2)));
+        assert_eq!(preference_request(OwnMonitor as usize, 3), None);
+        assert_eq!(OwnMonitor.decode(3), Some(2));
+        assert_eq!(OwnMonitor.decode(4), None);
         assert_eq!(preference_request(DragPreviews as usize, 2), None);
     }
     #[test]

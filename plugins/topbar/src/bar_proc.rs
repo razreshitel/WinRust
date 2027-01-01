@@ -322,7 +322,7 @@ unsafe fn reload_bar_opts(hwnd: HWND, hint: usize) {
     let moved = barmon::apply(); // another monitor for the main bar
     if moved { apply_main_scale(main_bar_scale()); refresh_windows(); }
     if hint == 1 { island::preview_size(next[Opt::IslandAlertSize as usize]); } else { island::update(); }
-    if button_layout_changed(diff) { refresh_buttons(); }
+    if button_layout_changed(diff) { if diff(Opt::OwnMonitor) { thumbs::hide_preview(); } refresh_buttons(); }
     if diff(Opt::NotifySide) || diff(Opt::NoToasts) || diff(Opt::FloatDock) { notify_ui::on_theme_changed(); }
     sync_glass_diffs(&old, &next); second::invalidate();
     if second::follow_settings() | clock_changed | start_icon_changed | moved || old != next { relook(true); }

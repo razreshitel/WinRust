@@ -72,7 +72,7 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
         if !first {
             place(hwnd);
         }
-        BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| fit_app(w)));
+        for w in crate::buttons::listed_windows() { fit_app(w); }
     }
     seen_apps();
     // what lies under the glass moves (a page scrolls): looked at again every other second (the setting: every one

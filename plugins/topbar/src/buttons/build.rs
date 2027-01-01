@@ -199,7 +199,7 @@ pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
         let bars = second::bars();
         let of = |w: HWND| assigned_monitor(main, unsafe { mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)) },
             |m| second::bar_on(&bars, m).is_some());
-        (btns, primary) = by_monitor(btns, main, of);
+        (btns, primary) = by_monitor(btns, main, opt(Opt::OwnMonitor) == 2, of);
     }
     PRIMARY_N.set(primary);
     btns
@@ -236,7 +236,7 @@ pub(crate) unsafe fn mon_id(mon: HMONITOR) -> isize {
 
 /// One entry per button and monitor, so every index-based click, menu and preview sees only that bar's windows (#350).
 /// The primary bar's entries come first (their number is returned); Start and pins stay on it even without windows.
-pub(crate) fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize) -> (Vec<Btn>, usize) {
+pub(crate) fn by_monitor(btns: Vec<Btn>, main: isize, primary_all: bool, of: impl Fn(HWND) -> isize) -> (Vec<Btn>, usize) {
     // Resolve each window once. Sorting secondary entries by monitor, then source button,
     // preserves bar order even when a group's windows alternate between displays.
     let mut secondary = std::collections::BTreeMap::new();
@@ -251,7 +251,7 @@ pub(crate) fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize
                 pin: b.pin, wins: Vec::new(), icon: b.icon, mon, title: b.title.clone(),
             });
             entry.wins.push(w);
-            false
+            primary_all
         });
         // Secondary bars draw Start and idle pins from the primary entries.
         if i == 0 || b.pin.is_some() || !b.wins.is_empty() {
@@ -268,8 +268,21 @@ fn assigned_monitor(main: isize, monitor: isize, has_bar: impl FnOnce(isize) -> 
     if monitor == main || has_bar(monitor) { monitor } else { main }
 }
 
-fn membership_changed(btns: &[Btn], of: impl Fn(HWND) -> isize) -> bool {
-    btns.iter().any(|b| b.wins.iter().any(|&w| of(w) != b.mon))
+fn membership_changed(btns: &[Btn], primary_all: bool, of: impl Fn(HWND) -> isize) -> bool {
+    if !primary_all { return btns.iter().any(|b| b.wins.iter().any(|&w| of(w) != b.mon)); }
+    let mut copies = HashMap::new();
+    for b in btns.iter().filter(|b| b.mon != 0) {
+        for &w in &b.wins {
+            if copies.insert(w, b.mon).is_some() { return true; }
+        }
+    }
+    for b in btns.iter().filter(|b| b.mon == 0) {
+        for &w in &b.wins {
+            let slot = of(w);
+            if copies.remove(&w) != (slot != 0).then_some(slot) { return true; }
+        }
+    }
+    !copies.is_empty()
 }
 
 pub(crate) unsafe fn monitor_groups_stale() -> bool {
@@ -281,7 +294,7 @@ pub(crate) unsafe fn monitor_groups_stale() -> bool {
             |m| second::bar_on(&bars, m).is_some());
         if m == main { 0 } else { m }
     };
-    BTNS.with_borrow(|btns| membership_changed(btns, of))
+    BTNS.with_borrow(|btns| membership_changed(btns, opt(Opt::OwnMonitor) == 2, of))
 }
 
 #[cfg(test)]
@@ -294,10 +307,10 @@ fn moving_one_window_changes_membership_without_changing_group_order() {
         Btn { pin: Some(0), wins: vec![], icon: null_mut(), mon: 0, title: String::new() },
         Btn { pin: None, wins: vec![b], icon: null_mut(), mon: -2, title: String::new() },
     ];
-    assert!(!membership_changed(&buttons, |w| if w == a { 0 } else { -2 }));
-    assert!(membership_changed(&buttons, |w| if w == a { 0 } else { 3 }));
-    assert!(membership_changed(&buttons, |_| -2));
-    assert!(!membership_changed(&buttons[1..2], |_| 3));
+    assert!(!membership_changed(&buttons, false, |w| if w == a { 0 } else { -2 }));
+    assert!(membership_changed(&buttons, false, |w| if w == a { 0 } else { 3 }));
+    assert!(membership_changed(&buttons, false, |_| -2));
+    assert!(!membership_changed(&buttons[1..2], false, |_| 3));
     assert_eq!(assigned_monitor(1, 1, |_| false), 1);
     assert_eq!(assigned_monitor(1, -2, |_| true), -2);
     assert_eq!(assigned_monitor(1, 3, |_| false), 1);
@@ -315,7 +328,7 @@ fn monitor_split_resolves_each_window_once_and_preserves_groups() {
     let button = |wins| Btn { pin: None, wins, icon: null_mut(), mon: 0, title: String::new() };
     let calls = Cell::new(0);
     let buttons = vec![button(vec![]), button(vec![h(3), h(2), h(1), h(4)]), button(vec![h(5)])];
-    let (out, primary) = by_monitor(buttons, 1, |w| {
+    let (out, primary) = by_monitor(buttons, 1, false, |w| {
         calls.set(calls.get() + 1);
         match w as usize { 1 => 1, 2 | 5 => -2, _ => 3 }
     });
@@ -323,6 +336,38 @@ fn monitor_split_resolves_each_window_once_and_preserves_groups() {
     assert_eq!(primary, 2);
     let groups: Vec<_> = out.into_iter().map(|b| (b.mon, b.wins)).collect();
     assert_eq!(groups, [(0, vec![]), (0, vec![h(1)]), (-2, vec![h(2)]), (-2, vec![h(5)]), (3, vec![h(3), h(4)])]);
+}
+
+#[cfg(test)]
+#[test]
+fn primary_all_keeps_full_groups_and_local_secondary_copies() {
+    let h = |n: usize| n as HWND;
+    let button = |pin, wins| Btn { pin, wins, icon: null_mut(), mon: 0, title: String::new() };
+    let buttons = vec![
+        button(None, vec![]), button(Some(0), vec![]),
+        button(Some(1), vec![h(3), h(2), h(1), h(4)]),
+        button(None, vec![h(5)]), button(Some(2), vec![h(6)]),
+    ];
+    let slot = |w: HWND| match w as usize { 1 => 0, 2 | 5 => -2, _ => 3 };
+    let calls = Cell::new(0);
+    let (out, primary) = by_monitor(buttons, 1, true, |w| {
+        calls.set(calls.get() + 1);
+        match slot(w) { 0 => 1, m => m }
+    });
+    assert_eq!(primary, 5);
+    assert_eq!(calls.get(), 6);
+    let groups: Vec<_> = out.iter().map(|b| (b.mon, b.pin, b.wins.clone())).collect();
+    assert_eq!(groups, [
+        (0, None, vec![]), (0, Some(0), vec![]), (0, Some(1), vec![h(3), h(2), h(1), h(4)]),
+        (0, None, vec![h(5)]), (0, Some(2), vec![h(6)]),
+        (-2, Some(1), vec![h(2)]), (-2, None, vec![h(5)]),
+        (3, Some(1), vec![h(3), h(4)]), (3, Some(2), vec![h(6)]),
+    ]);
+    assert!(!membership_changed(&out, true, slot));
+    assert!(membership_changed(&out, true, |w| if w == h(1) { 3 } else { slot(w) }));
+    assert!(membership_changed(&out, true, |w| if w == h(2) { 0 } else { slot(w) }));
+    assert!(membership_changed(&out[..primary], true, slot));
+    assert!(!membership_changed(&out[..primary], true, |_| 0));
 }
 
 #[cfg(test)]

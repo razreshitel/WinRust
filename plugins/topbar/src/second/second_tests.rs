@@ -138,6 +138,17 @@ fn without_pins_only_the_idle_ones_go() {
 }
 
 #[test]
+fn primary_all_secondary_local_pins() {
+    let buttons = [e(0, None, false), e(0, Some(0), false), e(0, Some(1), true), e(0, Some(2), true),
+        e(0, None, true), e(0, None, true), e(M, Some(1), true), e(M, None, true), e(O, Some(2), true)];
+    assert_eq!(pick_mode(&buttons, Some(M), true, true, true), [6, 7]);
+    assert_eq!(pick_mode(&buttons, Some(O), true, true, true), [8]);
+    assert_eq!(pick_mode(&buttons, Some(M), false, false, true), [0, 1, 6, 7]);
+    assert!(pick_mode(&buttons, Some(EMPTY), true, true, true).is_empty());
+    assert_eq!(pick_mode(&buttons, Some(0), true, false, true), [1]);
+}
+
+#[test]
 fn no_buttons_at_all() {
     // before BTNS fills, OwnMonitor lists Start's 0 as it always did (every lookup of it goes through `get`)
     for own in [None, Some(M), Some(0)] {

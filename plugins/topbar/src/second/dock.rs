@@ -2,7 +2,7 @@
 //! `layout`), with this monitor's scale, buttons, hover and fades lent to it for the call. So whatever the main dock
 //! shows (search, tray, network, sound, the bell, the clock) is here too, on real glass.
 
-use super::layout::{Entry, entries, pick};
+use super::layout::{Entry, entries, pick_mode};
 use super::monitors::real_bar;
 use super::*;
 use crate::{HV, PRIMARY_N, PRESS, liquid, mac};
@@ -58,8 +58,8 @@ pub(crate) unsafe fn icon_for(b: &Btn, ic: HICON) -> HICON {
 
 /// The BTNS indices of a dock's cells. Start always holds the first one (`Hides::start` gives it no width): the main
 /// dock's code counts on it there.
-fn cells(entries: &[Entry], own: Option<isize>, no_pins: bool) -> Vec<usize> {
-    pick(entries, own, false, no_pins)
+fn cells(entries: &[Entry], own: Option<isize>, no_pins: bool, primary_all: bool) -> Vec<usize> {
+    pick_mode(entries, own, false, no_pins, primary_all)
 }
 
 /// Runs `f` with the buttons and the settings (own.rs) of the monitor `mon` in place of the main dock's; `f` gets their BTNS indices.
@@ -69,8 +69,11 @@ unsafe fn with_cells<R>(mon: isize, f: impl FnOnce(&[usize]) -> R) -> R {
 
 unsafe fn lend_buttons<R>(mon: isize, hides: Hides, no_pins: bool, f: impl FnOnce(&[usize]) -> R) -> R {
     let own = (crate::opt(crate::Opt::OwnMonitor) != 0).then_some(mon);
-    let list = cells(&entries(), own, no_pins);
-    let mine: Vec<Btn> = BTNS.with_borrow(|b| list.iter().filter_map(|&i| b.get(i).cloned()).collect());
+    let list = cells(&entries(), own, no_pins, crate::opt(crate::Opt::OwnMonitor) == 2);
+    let mine: Vec<Btn> = BTNS.with_borrow(|b| list.iter().filter_map(|&i| b.get(i).cloned()).map(|mut button| {
+        if own.is_some() && button.mon == 0 { button.wins.clear(); }
+        button
+    }).collect());
     let n = PRIMARY_N.replace(mine.len());
     let was = LENT.replace(Some(hides));
     let main = BTNS.replace(mine);
@@ -322,9 +325,9 @@ mod tests {
     fn start_keeps_its_cell_whatever_is_left_out() {
         let e = |mon, pin, running| Entry { mon, pin, running };
         let v = [e(0, None, false), e(0, Some(0), false), e(0, Some(1), true), e(7, None, true)];
-        assert_eq!(cells(&v, None, false), [0, 1, 2, 3]);
-        assert_eq!(cells(&v, None, true), [0, 2, 3]); // the pin with no window goes
-        assert_eq!(cells(&v, Some(7), true), [0, 3]);
+        assert_eq!(cells(&v, None, false, false), [0, 1, 2, 3]);
+        assert_eq!(cells(&v, None, true, false), [0, 2, 3]); // the pin with no window goes
+        assert_eq!(cells(&v, Some(7), true, false), [0, 3]);
     }
 
     #[test]

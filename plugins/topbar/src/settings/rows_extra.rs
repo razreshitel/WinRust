@@ -26,6 +26,8 @@ pub(super) unsafe fn windows_rows() -> Vec<Row> {
         crate::island::update();
         relook(true);
     });
+    let window_modes: Vec<(u32, String)> = i18n::topbar_config::monitor_windows_modes().into_iter()
+        .enumerate().map(|(i, label)| (i as u32, label.to_owned())).collect();
     let mut v = vec![
     head(t!("Окна", "Windows", ar: "النوافذ", ja: "ウィンドウ", pt: "Janelas", zh: "窗口", es: "Ventanas", de: "Fenster", fr: "Fenêtres", tr: "Pencereler", tw: "視窗", ko: "창", uk: "Вікна", pl: "Windows")),
     toggle(t!("Разворачивать и делить экран перетаскиванием к краю", "Drag a window to a screen edge to snap it", ar: "اسحب نافذة إلى حافة الشاشة لإرسائها", ja: "画面の端へドラッグしてスナップ", pt: "Arrastar até a borda da tela para encaixar", zh: "拖到屏幕边缘时贴靠窗口", es: "Arrastrar al borde de la pantalla para acoplar", de: "Fenster durch Ziehen an den Rand andocken", fr: "Ancrer en glissant au bord de l’écran", tr: "Ekran kenarına sürükleyince yasla", tw: "拖曳到螢幕邊緣時貼齊視窗", ko: "화면 가장자리로 끌어 창 맞춤", uk: "Розгортати й ділити екран перетягуванням до краю", pl: "Przeciągnij okno do krawędzi ekranu, aby je przyciągnąć"), crate::opt(Opt::NoDragSnap) == 0, || flip(Opt::NoDragSnap)),
@@ -57,7 +59,11 @@ pub(super) unsafe fn windows_rows() -> Vec<Row> {
         second::set_enabled(!second::enabled());
         relook(true);
     }),
-    toggle(t!("Панель каждого монитора: только его окна", "Each bar shows only its monitor's windows", ar: "يُظهر كل شريط نوافذ شاشته فقط", ja: "各モニターのバーはそのモニターのウィンドウだけ", pt: "Cada barra mostra só as janelas do seu monitor", zh: "每个任务栏只显示本显示器的窗口", es: "Cada barra muestra solo las ventanas de su monitor", de: "Jede Leiste zeigt nur die Fenster ihres Monitors", fr: "Chaque barre affiche uniquement les fenêtres de son écran", tr: "Her çubuk yalnızca kendi ekranının pencerelerini gösterir", tw: "每個工作列僅顯示該顯示器的視窗", ko: "각 모니터의 작업 표시줄에 해당 모니터의 창만 표시", uk: "Панель кожного монітора: лише його вікна", pl: "Każdy pasek pokazuje tylko okna swojego monitora"), crate::opt(Opt::OwnMonitor) != 0, || { flip(Opt::OwnMonitor); refresh_buttons(); second::invalidate(); }),
+    choice(i18n::topbar_config::monitor_windows_label(), &window_modes, crate::opt(Opt::OwnMonitor).min(2), |mode| {
+        if crate::options::set_runtime_file_opt(Opt::OwnMonitor, mode) {
+            crate::thumbs::hide_preview(); refresh_buttons(); second::invalidate(); relook(false);
+        }
+    }),
     ];
     // what the other monitors' bars leave out: only while there are such bars
     if second::enabled() {

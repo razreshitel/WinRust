@@ -5,7 +5,7 @@ use i18n::topbar_config::RuntimePreference as Preference;
 fn value(p: Preference) -> u32 {
     match p {
         Preference::Attention => opt(Opt::Attention).min(2),
-        Preference::OwnMonitor => u32::from(opt(Opt::OwnMonitor) != 0),
+        Preference::OwnMonitor => opt(Opt::OwnMonitor).min(2),
         Preference::DragPreviews => u32::from(i18n::user_prefs::drag_previews()),
     }
 }
@@ -25,7 +25,7 @@ pub(crate) unsafe fn apply(hwnd: HWND, id: usize, raw: isize) -> usize {
         Preference::DragPreviews => i18n::user_prefs::set(i18n::user_prefs::DRAG_PREVIEWS, value),
     };
     if !saved { return 0; }
-    if p == Preference::OwnMonitor { refresh_buttons(); second::invalidate(); }
+    if p == Preference::OwnMonitor { thumbs::hide_preview(); refresh_buttons(); second::invalidate(); InvalidateRect(hwnd, null(), 0); }
     if p == Preference::Attention { sync_attention(hwnd); }
     publish(hwnd);
     settings::invalidate();

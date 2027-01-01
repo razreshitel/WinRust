@@ -261,14 +261,14 @@ pub(super) unsafe fn set_overlay(w: HWND, icon: HICON) {
 pub(super) unsafe fn refresh_discord() {
     let mut now = Vec::new();
     if opt(Opt::NoDiscordCount) == 0 {
-        BTNS.with_borrow(|b| for &w in b.iter().flat_map(|b| &b.wins) {
+        for w in crate::buttons::listed_windows() {
             if discord::is_discord(&exe_of(w)) {
                 let title = win_title(w);
                 if title.starts_with('(') {
                     if let Some(n) = discord::title_count(&title).filter(|&n| n > 0) { now.push((w, n)); }
                 }
             }
-        });
+        }
     }
     if DISCORD.with_borrow(|d| *d != now) {
         DISCORD.set(now);
