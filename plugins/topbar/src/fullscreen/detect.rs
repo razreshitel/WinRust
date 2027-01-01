@@ -88,13 +88,21 @@ unsafe fn covered_on_monitor(w: HWND, bar: HWND, monitor: RECT) -> bool {
     }
 }
 
+fn coherent_foreground<T: Copy + Eq, R: Default>(mut foreground: impl FnMut() -> T, mut classify: impl FnMut(T) -> R) -> (T, R) {
+    let first = foreground();
+    let result = classify(first);
+    let second = foreground();
+    if first == second { return (first, result); }
+    let result = classify(second);
+    if foreground() == second { (second, result) } else { (second, R::default()) }
+}
+
 /// Every monitor a fullscreen window covers: the foreground one's, and those of windows seen fullscreen that still are.
 /// A window spanning several monitors (mstsc with "use all my monitors") counts on each monitor its rect covers whole,
 /// not only on the one `MonitorFromWindow` names for it (#4317).
 pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
     thread_local!(static HELD: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) });
-    let now = fg_covers(bar);
-    let fg = GetForegroundWindow();
+    let (fg, now) = coherent_foreground(|| GetForegroundWindow(), |w| fg_covers(bar, w));
     let desktop = fg.is_null() || fg == GetShellWindow() || desktop_class(fg);
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     let mut fmi: MONITORINFO = zeroed();
@@ -103,12 +111,12 @@ pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
     let mons = all_monitors(fg_mon);
     let mut found: Vec<[i32; 4]> = now.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
     HELD.with_borrow_mut(|held| {
-        if !now.is_empty() && !fg.is_null() && !held.contains(&(fg as isize)) {
+        if !now.is_empty() && fullscreen_identity_allowed(bar, fg) && !held.contains(&(fg as isize)) {
             held.push(fg as isize);
         }
         held.retain(|&h| {
             let w = h as HWND;
-            if IsWindow(w) == 0 || IsWindowVisible(w) == 0 || IsIconic(w) != 0 || dwm_cloaked(w) != 0 {
+            if !fullscreen_identity_allowed(bar, w) || IsIconic(w) != 0 {
                 return false;
             }
             let mut reported: Vec<[i32; 4]> = Vec::new();
@@ -142,21 +150,25 @@ fn minimized_fullscreen_result(iconic: bool, tracked: bool) -> Option<bool> {
     iconic.then_some(tracked)
 }
 
-/// Every monitor the foreground window covers whole (a spanning window covers several, #4317).
-pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
-    let fg = GetForegroundWindow();
-    if fg.is_null() || fg == bar || tray::window_pid(fg) == std::process::id() || IsWindowVisible(fg) == 0 || dwm_cloaked(fg) != 0 {
-        return Vec::new();
+fn fullscreen_class_allowed(class: &str) -> bool {
+    !is_desktop_class(class) && !matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings")
+}
+
+unsafe fn fullscreen_identity_allowed(bar: HWND, w: HWND) -> bool {
+    if w.is_null() || w == bar || w == GetShellWindow() || tray::window_pid(w) == std::process::id() || IsWindowVisible(w) == 0 || dwm_cloaked(w) != 0 {
+        return false;
     }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(w, cls.as_mut_ptr(), 64).max(0) as usize;
+    fullscreen_class_allowed(&String::from_utf16_lossy(&cls[..n]))
+}
+
+/// Every monitor the foreground window covers whole (a spanning window covers several, #4317).
+pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
+    if !fullscreen_identity_allowed(bar, fg) { return Vec::new(); }
     if let Some(hold) = minimized_fullscreen_result(IsIconic(fg) != 0, fg as isize == FS_WND.get()) {
         // Not the parked monitor.
         return if hold { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
-    }
-    let mut cls = [0u16; 64];
-    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
-    let cls_s = String::from_utf16_lossy(&cls[..n]);
-    if is_desktop_class(&cls_s) || matches!(cls_s.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer" | "WinRustClip" | "WinRustBarSettings") {
-        return Vec::new(); // the desktop itself is full size (rs-shell's desktop is a rust-explorer window; a file manager is never "fullscreen")
     }
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = zeroed();
@@ -176,7 +188,7 @@ pub(super) unsafe fn fg_covers(bar: HWND) -> Vec<RECT> {
     let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
     if is_capture_overlay(exs) { return Vec::new(); }
     let mut quns = 0;
-    if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && super::exclusive::quns_counts(quns, style, true) {
+    if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && GetForegroundWindow() == fg && super::exclusive::quns_counts(quns, style, true) {
         let covered = window_covered_monitors(fg, &mons);
         if !covered.is_empty() { super::shrunk::note_fullscreen(fg); }
         let previously_tracked = fg as isize == FS_WND.get() && FS_MON.with_borrow(|v| !v.is_empty());
@@ -442,6 +454,37 @@ fn with_own_monitor(mut covered: Vec<RECT>, own: RECT) -> Vec<RECT> {
 #[cfg(test)]
 mod cover_tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_sample_never_assigns_discord_evidence_to_desktop() {
+        let secondary = [2560, 350, 4480, 1430];
+        let mut foreground = [11, 22, 22].into_iter();
+        let mut classified = Vec::new();
+        let (w, monitors) = coherent_foreground(|| foreground.next().unwrap(), |w| {
+            classified.push(w);
+            if w == 11 { vec![secondary] } else { Vec::new() }
+        });
+        assert_eq!(w, 22);
+        assert!(monitors.is_empty());
+        assert_eq!(classified, [11, 22]);
+    }
+
+    #[test]
+    fn stable_and_churning_foreground_samples_stay_bounded() {
+        let mut stable = [11, 11].into_iter();
+        assert_eq!(coherent_foreground(|| stable.next().unwrap(), |w| vec![w]), (11, vec![11]));
+        let mut churn = [11, 22, 33].into_iter();
+        assert_eq!(coherent_foreground(|| churn.next().unwrap(), |w| vec![w]), (22, Vec::new()));
+    }
+
+    #[test]
+    fn shell_windows_are_never_fullscreen_candidates() {
+        for class in ["Progman", "WorkerW", "WinRustFence", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "RustExplorer", "WinRustClip", "WinRustBarSettings"] {
+            assert!(!fullscreen_class_allowed(class));
+        }
+        assert!(fullscreen_class_allowed("Chrome_WidgetWin_1"));
+        assert!(fullscreen_class_allowed("UnityWndClass"));
+    }
 
     #[test]
     fn minimized_ordinary_window_never_inherits_global_fullscreen_state() {
