@@ -109,6 +109,8 @@ pub(super) fn changed_since_copy(src: &Path, copy: &Path) -> bool {
 fn named_streams(path: &Path) -> std::io::Result<std::collections::BTreeMap<Vec<u16>, u64>> {
     use std::{io, os::windows::io::AsRawHandle};
     use windows_sys::Win32::{Foundation::{ERROR_HANDLE_EOF, INVALID_HANDLE_VALUE}, Storage::FileSystem::*};
+    // winnt.h: volume capability for named data streams.
+    const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
     let file = fs::File::open(path)?;
     let mut flags = 0;
     if unsafe { GetVolumeInformationByHandleW(file.as_raw_handle() as _, std::ptr::null_mut(), 0, std::ptr::null_mut(),
