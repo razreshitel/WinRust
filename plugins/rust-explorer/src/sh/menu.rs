@@ -353,7 +353,7 @@ mod menu_hang_tests {
         let real = |v: &[PathBuf]| { let mut v: Vec<_> = v.iter().map(|p| fs::canonicalize(p).unwrap()).collect(); v.sort(); v };
         let want = real(&paths);
         for desktop in [true, false] {
-            let data: IDataObject = unsafe { selection_ui(HWND::default(), &paths, desktop).unwrap() };
+            let data: IDataObject = selection_ui(HWND::default(), &paths, desktop).unwrap();
             assert_eq!(real(&hdrop_paths(&data).unwrap()), want, "desktop={desktop}: transfer the links, not targets");
             set_preference(&data, DROPEFFECT_MOVE.0).unwrap();
             assert_eq!(preferred_drop_effect(&data), Some(DROPEFFECT_MOVE.0));

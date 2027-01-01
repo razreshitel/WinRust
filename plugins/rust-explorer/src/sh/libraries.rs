@@ -1,6 +1,6 @@
 //! Windows Libraries, independent of Quick access.
 use std::{cell::RefCell, collections::HashSet, path::{Path, PathBuf}};
-use windows::{core::*, Win32::{System::{Com::*, SystemServices::SFGAO_FOLDER}, UI::Shell::*}};
+use windows::{Win32::{System::{Com::*, SystemServices::SFGAO_FOLDER}, UI::Shell::*}};
 use super::portable::{children, name_of};
 use crate::{Row, SIZE_UNKNOWN};
 
