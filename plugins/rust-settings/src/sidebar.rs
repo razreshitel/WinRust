@@ -192,7 +192,7 @@ pub(super) unsafe fn paint(mem: HDC, a: &App, t: &Theme, ch: i32, searching: boo
             let b = overview::badge(e.page)?;
             let w = match &b {
                 overview::Badge::Plain(s) => text_width(mem, a.fonts[3], s) + p(16),
-                overview::Badge::Network(_) => p(24),
+                overview::Badge::Network(_) => text_width(mem, a.fonts[3], "1") + p(16),
                 _ => p(18),
             };
             Some((i, b, w))
