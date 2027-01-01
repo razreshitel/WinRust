@@ -211,11 +211,26 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
         }
         WM_LBUTTONDOWN => super::preview_state::begin_drag(hwnd, x, y),
-        WM_CAPTURECHANGED | WM_CANCELMODE => {
-            DRAG_CARD.set(None);
-            if msg == WM_CANCELMODE && GetCapture() == hwnd { ReleaseCapture(); }
+        WM_CAPTURECHANGED => {},
+        WM_CANCELMODE => {
+            if let Some(mut drag) = DRAG_CARD.get() {
+                drag.cancelled = true;
+                DRAG_CARD.set(Some(drag));
+            }
+            if GetCapture() == hwnd { ReleaseCapture(); }
         }
         WM_MOUSEMOVE => {
+            if let Some(mut drag) = DRAG_CARD.get() {
+                if wp & 1 != 0 { // MK_LBUTTON
+                    let valid = drag.valid();
+                    drag.track(x, y, sc(4).max(1), valid);
+                    if drag.moved && !drag.cancelled { SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL)); }
+                    DRAG_CARD.set(Some(drag));
+                } else {
+                    DRAG_CARD.set(None);
+                    if GetCapture() == hwnd { ReleaseCapture(); }
+                }
+            }
             let (old_sel, new_sel, old_mh, new_mh) = PV.with_borrow_mut(|p| {
                 let (old_sel, old_mh) = (p.sel, p.media_hot);
                 let k = card_at(&p.rects, x, y);
@@ -242,12 +257,26 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
         }
         WM_LBUTTONUP | WM_MBUTTONUP => release(hwnd, msg, x, y),
         WM_TIMER if wp == 1 => {
-            if DRAG_CARD.get().is_some() && GetCapture() == hwnd { return 0; }
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             let mut wr: RECT = zeroed();
             GetWindowRect(hwnd, &mut wr);
             let inside = pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom;
+            if let Some(mut drag) = DRAG_CARD.get() {
+                if !drag.valid() {
+                    drag.cancelled = true;
+                    DRAG_CARD.set(Some(drag));
+                }
+                if GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+                    if !drag.cancelled && (inside || GetCapture() == hwnd) {
+                        PV_AWAY.set(0);
+                        return 0;
+                    }
+                } else if !inside {
+                    DRAG_CARD.set(None);
+                    if GetCapture() == hwnd { ReleaseCapture(); }
+                }
+            }
             let hold = PV_HOLD.get();
             let input = HoldInput {
                 inside,

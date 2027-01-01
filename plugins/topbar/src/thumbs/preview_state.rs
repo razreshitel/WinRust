@@ -253,8 +253,58 @@ pub(super) unsafe fn group_title(members: &[(HWND, RECT)]) -> String {
 }
 
 
+#[derive(Clone, Copy)]
+pub(super) struct PreviewDrag {
+    pub(super) source: HWND,
+    pub(super) foreground: HWND,
+    start: (i32, i32),
+    pub(super) moved: bool,
+    pub(super) cancelled: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PreviewDragAction { Click, Drop(HWND), Cancel }
+
+impl PreviewDrag {
+    fn new(source: HWND, foreground: HWND, x: i32, y: i32) -> Self {
+        Self { source, foreground, start: (x, y), moved: false, cancelled: false }
+    }
+
+    pub(super) fn track(&mut self, x: i32, y: i32, threshold: i32, valid: bool) {
+        self.cancelled |= !valid;
+        self.moved |= (self.start.0 - x).abs() >= threshold || (self.start.1 - y).abs() >= threshold;
+    }
+
+    pub(super) fn finish(mut self, x: i32, y: i32, threshold: i32, valid: bool) -> PreviewDragAction {
+        self.track(x, y, threshold, valid);
+        if self.cancelled { PreviewDragAction::Cancel }
+        else if self.moved { PreviewDragAction::Drop(self.source) }
+        else { PreviewDragAction::Click }
+    }
+
+    pub(super) unsafe fn valid(&self) -> bool {
+        IsWindow(self.source) != 0 && GetForegroundWindow() == self.foreground
+    }
+}
+
 thread_local! {
-    pub(super) static DRAG_CARD: Cell<Option<(HWND, i32, i32)>> = const { Cell::new(None) };
+    pub(super) static DRAG_CARD: Cell<Option<PreviewDrag>> = const { Cell::new(None) };
+}
+
+#[test]
+fn drag_does_not_depend_on_capture() {
+    use PreviewDragAction::*;
+    let source = 1 as HWND;
+    let foreground = 2 as HWND;
+    let pressed = PreviewDrag::new(source, foreground, 20, 20);
+    assert_eq!(pressed.finish(22, 21, 4, true), Click);
+    assert_eq!(pressed.finish(24, 20, 4, true), Drop(source));
+    let mut moved = pressed;
+    moved.track(60, 20, 4, true);
+    assert_eq!(moved.finish(20, 20, 4, true), Drop(source));
+    assert_eq!(moved.finish(60, 20, 4, false), Cancel);
+    moved.track(60, 20, 4, false);
+    assert_eq!(moved.finish(60, 20, 4, true), Cancel);
 }
 
 pub(super) fn move_card(cards: &mut Vec<PreviewCard>, source: HWND, to: usize) -> bool {
@@ -281,8 +331,10 @@ fn port_move_cards() {
 }
 
 pub(super) unsafe fn begin_drag(hwnd: HWND, x: i32, y: i32) {
+    DRAG_CARD.set(None);
     if i18n::reg::get_dword(r"HKCU\Software\WinRust\Enhancements", "DragPreviews") != Some(1) { return; }
     let source = PV.with_borrow(|p| {
+        if p.cards.iter().filter(|c| c.window_hwnd().is_some()).count() < 2 { return None; }
         let k = card_at(&p.rects, x, y)?;
         let rect = p.rects.get(k)?;
         let n = p.tb.get(k).map_or(0, Vec::len);
@@ -291,7 +343,8 @@ pub(super) unsafe fn begin_drag(hwnd: HWND, x: i32, y: i32) {
         p.cards.get(k)?.window_hwnd()
     });
     if let Some(w) = source {
+        // Capture is optional.
+        DRAG_CARD.set(Some(PreviewDrag::new(w, GetForegroundWindow(), x, y)));
         SetCapture(hwnd);
-        if GetCapture() == hwnd { DRAG_CARD.set(Some((w, x, y))); }
     }
 }
