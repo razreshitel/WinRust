@@ -85,7 +85,7 @@ impl Deflater {
                 break;
             }
             cand = nxt;
-            chain -= 1;
+            chain = chain.saturating_sub(1);
         }
         if best < 4 && !(best == 3 && best_d <= 4096) { (0, 0) } else { (best as u32, best_d as u32) }
     }
@@ -278,3 +278,15 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
 
 pub const CHUNK: usize = 1 << 20;
 pub(super) const FLUSH_AT: usize = (1 << 19) + WIN;
+
+#[cfg(test)]
+#[test]
+fn long_matches_exhaust_chain_without_underflow() {
+    let mut bytes = vec![b'A'; 1024];
+    bytes[200] = b'B';
+    bytes[256 + 160] = b'B';
+    bytes[512 + 128] = b'B';
+    let mut d = Deflater::new();
+    for pos in [0, 256, 512] { d.ins(&bytes, pos); }
+    assert_eq!(d.search(&bytes, 768), (160, 512));
+}
