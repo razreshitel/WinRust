@@ -175,8 +175,8 @@ mod tray_cases {
             hidden: false, standard_tip: false, tip: tip.into(), key: "aida64.exe".into(),
             visibility_key: format!("{uid}:aida64.exe"), overflow_key: format!("{uid}:aida64.exe"),
         };
-        let apps = TAPPS.replace(vec![icon(2622, "GPU TDP"), icon(1312, "GPU Memory"), icon(1311, "GPU Hotspot")]);
-        let shown = SHOWN.replace(Some(vec!["aida64.exe".into(), "-2622:aida64.exe".into()]));
+        let apps = TAPPS.replace(vec![icon(0, "GPU TDP"), icon(816, "GPU Memory"), icon(1311, "GPU Hotspot")]);
+        let shown = SHOWN.replace(Some(vec!["aida64.exe".into(), "-0:aida64.exe".into()]));
         let all = TEST_SHOW_ALL.replace(Some(false));
         assert_eq!(bar_idx(), [1, 2]);
         assert_eq!(over_idx(), [0]);
@@ -421,12 +421,12 @@ mod tray_cases {
                 }
                 m
             };
-            assert_eq!(tray_msg(&add(w, 1, "My App")), (true, true));
-            assert_eq!(tray_msg(&add(w, 2, "My App")), (true, true));
-            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].uid, t[1].uid)), (2, 1, 2));
+            assert_eq!(tray_msg(&add(w, 0, "My App")), (true, true));
+            assert_eq!(tray_msg(&add(w, 816, "My App")), (true, true));
+            assert_eq!(TAPPS.with_borrow(|t| (t.len(), t[0].uid, t[1].uid)), (2, 0, 816));
             assert!(TAPPS.with_borrow(|t| t[0].visibility_key != t[1].visibility_key));
-            assert_eq!(tray_msg(&add(w, 2, "My App")), (true, false));
-            assert_eq!(tray_msg(&add(w, 3, "My App - Secondary")), (true, true));
+            assert_eq!(tray_msg(&add(w, 816, "My App")), (true, false));
+            assert_eq!(tray_msg(&add(w, 1311, "My App - Secondary")), (true, true));
             assert_eq!(tray_msg(&add(w2, 4, "My App")), (true, true)); // distinct live window stays separate
             assert_eq!(tray_msg(&add(w, 5, "")), (true, true)); // empty tooltips stay separate
             assert_eq!(tray_msg(&add(w, 6, "")), (true, true));
