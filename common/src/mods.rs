@@ -204,14 +204,96 @@ pub fn install(file: &str, text: &str) -> Result<Vec<Mod>, String> {
     install_in(&d, file, text)
 }
 
+const SPOTIFY_FILES: [&str; 2] = ["view-bar-spotify.txt", "spotify-widget.txt"];
+
+fn is_spotify(file: &str) -> bool {
+    SPOTIFY_FILES.iter().any(|name| file.eq_ignore_ascii_case(name))
+}
+
+fn remove_if_present(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn remove_in(d: &std::path::Path, file: &str) -> Result<(), String> {
+    if !safe_file(file) {
+        return Err("bad name".into());
+    }
+    if is_spotify(file) {
+        for name in SPOTIFY_FILES {
+            remove_if_present(&d.join(name)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    } else {
+        std::fs::remove_file(d.join(file)).map_err(|e| e.to_string())
+    }
+}
+
+fn signal_close_event(name: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    unsafe {
+        let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if event.is_null() {
+            return false;
+        }
+        let signalled = SetEvent(event) != 0;
+        CloseHandle(event);
+        signalled
+    }
+}
+
 pub fn remove(file: &str) -> Result<(), String> {
-    let d = dir().filter(|_| safe_file(file)).ok_or("bad name")?;
-    std::fs::remove_file(d.join(file)).map_err(|e| e.to_string())
+    let d = dir().ok_or("no APPDATA")?;
+    remove_in(&d, file)?;
+    if is_spotify(file) {
+        signal_close_event("ViewBarSpotify.rust.close");
+        signal_close_event("SpotifyBarWidget.single.close");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_spotify_clears_only_known_startups() {
+        let d = std::env::temp_dir().join(format!("winrust-remove-spotify-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["view-bar-spotify.txt", "spotify-widget.txt", "other.txt", "view-bar-spotify.rhai"] {
+            std::fs::write(d.join(f), "startup tool = missing.exe").unwrap();
+        }
+        remove_in(&d, "view-bar-spotify.txt").unwrap();
+        assert!(!d.join("view-bar-spotify.txt").exists());
+        assert!(!d.join("spotify-widget.txt").exists());
+        assert!(d.join("other.txt").is_file());
+        assert!(d.join("view-bar-spotify.rhai").is_file());
+        remove_in(&d, "view-bar-spotify.txt").unwrap();
+        assert!(remove_in(&d, "absent.txt").is_err());
+        assert!(remove_in(&d, "../other.txt").is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn spotify_close_signal_requires_existing_event() {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        let name = format!("WinRust.spotify.test.{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        unsafe {
+            assert!(!signal_close_event(&name));
+            let event = CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr());
+            assert!(!event.is_null());
+            assert!(signal_close_event(&name));
+            assert_eq!(WaitForSingleObject(event, 0), WAIT_OBJECT_0);
+            CloseHandle(event);
+            assert!(!signal_close_event(&name));
+        }
+    }
 
     #[test]
     fn parses_lines() {
