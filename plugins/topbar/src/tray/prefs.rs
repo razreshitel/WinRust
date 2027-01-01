@@ -8,8 +8,7 @@ fn explicit(keys: &[String], id: &str) -> Option<(usize, bool)> {
     if id.is_empty() { return None; }
     keys.iter().enumerate().rev().find_map(|(i, k)| {
         let (found, shown) = if let Some(k) = k.strip_prefix(SHOW) { (k, true) }
-            else if let Some(k) = k.strip_prefix(HIDE) { (k, false) }
-            else { return None };
+            else { (k.strip_prefix(HIDE)?, false) };
         (found == id).then_some((i, shown))
     })
 }
