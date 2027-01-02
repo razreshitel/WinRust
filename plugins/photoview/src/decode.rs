@@ -70,7 +70,13 @@ pub(crate) fn decode_pbgra(path: &str) -> Result<Img> {
 fn decode_within(path: &str, most: u64) -> Result<Img> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let dec = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let dec = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+            .or_else(|original| {
+                if path.encode_utf16().count() < 260 || path.starts_with(r"\\?\") { return Err(original); }
+                let full = std::fs::canonicalize(path).map_err(|_| original.clone())?;
+                f.CreateDecoderFromFilename(&HSTRING::from(full.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+                    .map_err(|_| original)
+            })?;
         let frame = dec.GetFrame(0)?;
         let orientation = frame
             .GetMetadataQueryReader()
@@ -247,13 +253,32 @@ mod tests {
         chunk(&mut png, b"IDAT", &z);
         chunk(&mut png, b"IEND", &[]);
         let p = std::env::temp_dir().join("photoview-test.png");
-        std::fs::write(&p, png).unwrap();
+        std::fs::write(&p, &png).unwrap();
         com_init();
         let img = decode(p.to_str().unwrap(), [10, 20, 30]).unwrap();
         let _ = std::fs::remove_file(p);
         assert_eq!((img.w, img.h), (2, 1));
         assert_eq!(img.bgra[..4], [0, 0, 255, 255]); // BGRA of opaque red
         assert_eq!(img.bgra[4..8], [10, 20, 30, 255]); // the background, as given (BGR)
+        let root = std::env::temp_dir().join(format!("photoview-long-wic-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut dir = root.clone();
+        for i in 0..5 {
+            dir.push(format!("long-{i}-{}", "a".repeat(70)));
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = dir.join("image.png");
+        std::fs::write(&long, &png).unwrap();
+        let ordinary = long.to_str().unwrap();
+        assert!(ordinary.encode_utf16().count() > 260);
+        let extended = std::fs::canonicalize(&long).unwrap();
+        let a = decode(ordinary, [10, 20, 30]);
+        let b = decode(extended.to_str().unwrap(), [10, 20, 30]);
+        std::fs::remove_dir_all(&root).unwrap();
+        for long_img in [a.unwrap(), b.unwrap()] {
+            assert_eq!((long_img.w, long_img.h), (2, 1));
+            assert_eq!(long_img.bgra, img.bgra);
+        }
     }
 
     #[test]
