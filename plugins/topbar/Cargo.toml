@@ -24,6 +24,7 @@ dhat = { version = "0.3", optional = true } # heap profiling behind the `dhat` f
 dhat = ["dep:dhat"]
 # Standalone interactive notification preview binary: never touches the live shell or taskbar.
 notify-preview = []
+fullscreen-diagnostics = []
 
 [build-dependencies]
 embed-resource = "3"

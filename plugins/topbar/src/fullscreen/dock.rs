@@ -153,7 +153,9 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     if sample_exclusive_on_fg(fg) { notify_ui::on_fullscreen(true); }
     let secondary_fs = second::update(hwnd);
     let revealed = bar_revealed();
-    let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
+    let raw = fullscreen_now(hwnd);
+    let settled = fs_settled(raw);
+    let fs = hide_for_fullscreen(settled, flyout_holds_bar(fly::open_kind(), fly::open_on(crate::barmon::hmon())) || revealed);
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
     // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };
@@ -190,6 +192,8 @@ pub(crate) unsafe fn fs_update(hwnd: HWND) {
     if changed || should_reveal_autohide(desk, fs, BAR_P.get(), IsWindowVisible(hwnd) != 0, bar_sliding()) {
         bar_anim(hwnd);
     }
+    #[cfg(feature = "fullscreen-diagnostics")]
+    super::diagnostics::observe(hwnd, raw, settled, fs, desk, keep.any(), hides);
     if FULLSCREEN.swap(fs, Relaxed) != fs {
         island::wake(); // hides over a fullscreen app, comes back after it
         notify_ui::on_fullscreen(fs);

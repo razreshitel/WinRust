@@ -1,4 +1,5 @@
 use super::*;
+use super::tracking::{FgObservation, TrackingUpdate};
 use super::rules::{back_to_own_window, cloaked_on_other_desktop, left_for_real};
 use windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED;
 
@@ -97,46 +98,14 @@ fn coherent_foreground<T: Copy + Eq, R: Default>(mut foreground: impl FnMut() ->
     if foreground() == second { (second, result) } else { (second, R::default()) }
 }
 
-#[derive(Default)]
-enum TrackingUpdate {
-    #[default]
-    Keep,
-    Replace,
-    ClearMonitors,
-}
-
-#[derive(Default)]
-struct FgObservation {
-    monitors: Vec<RECT>,
-    tracking: TrackingUpdate,
-    remember: bool,
-}
-
-impl FgObservation {
-    fn fullscreen(monitors: Vec<RECT>, remember: bool) -> Self {
-        Self { monitors, tracking: TrackingUpdate::Replace, remember }
-    }
-
-    unsafe fn commit(self, fg: HWND) -> Vec<RECT> {
-        match self.tracking {
-            TrackingUpdate::Keep => {},
-            TrackingUpdate::Replace => {
-                FS_WND.set(fg as isize);
-                FS_MON.with_borrow_mut(|v| *v = self.monitors.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
-            },
-            TrackingUpdate::ClearMonitors => FS_MON.with_borrow_mut(|v| v.clear()),
-        }
-        if self.remember { super::shrunk::note_fullscreen(fg); }
-        self.monitors
-    }
-}
-
 /// Every monitor a fullscreen window covers: the foreground one's, and those of windows seen fullscreen that still are.
 /// A window spanning several monitors (mstsc with "use all my monitors") counts on each monitor its rect covers whole,
 /// not only on the one `MonitorFromWindow` names for it (#4317).
 pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
     thread_local!(static HELD: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) });
     let (fg, observation) = coherent_foreground(|| GetForegroundWindow(), |w| fg_covers(bar, w));
+    #[cfg(feature = "fullscreen-diagnostics")]
+    let reason = observation.reason;
     let now = observation.commit(fg);
     let desktop = fg.is_null() || fg == GetShellWindow() || desktop_class(fg);
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
@@ -145,6 +114,10 @@ pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
     let fg_rect = (GetMonitorInfoW(fg_mon, &mut fmi) != 0).then_some([fmi.rcMonitor.left, fmi.rcMonitor.top, fmi.rcMonitor.right, fmi.rcMonitor.bottom]);
     let mons = all_monitors(fg_mon);
     let mut found: Vec<[i32; 4]> = now.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
+    #[cfg(feature = "fullscreen-diagnostics")]
+    let direct = found.contains(&crate::barmon::rect());
+    #[cfg(feature = "fullscreen-diagnostics")]
+    let mut held_main = 0isize;
     HELD.with_borrow_mut(|held| {
         if !now.is_empty() && fullscreen_identity_allowed(bar, fg) && !held.contains(&(fg as isize)) {
             held.push(fg as isize);
@@ -160,12 +133,16 @@ pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
                 if keeps_fullscreen(w == fg, desktop, on_fg,
                     w != fg && (desktop || !on_fg) && covered_on_monitor(w, bar, cm)) {
                     reported.push([cm.left, cm.top, cm.right, cm.bottom]);
+                    #[cfg(feature = "fullscreen-diagnostics")]
+                    if [cm.left, cm.top, cm.right, cm.bottom] == crate::barmon::rect() { held_main = h; }
                 }
             }
             found.extend(reported.iter().copied());
             !reported.is_empty()
         });
     });
+    #[cfg(feature = "fullscreen-diagnostics")]
+    super::diagnostics::record_sample(fg, direct, held_main, reason);
     found
 }
 
@@ -200,11 +177,11 @@ unsafe fn fullscreen_identity_allowed(bar: HWND, w: HWND) -> bool {
 
 /// Every monitor the foreground window covers whole (a spanning window covers several, #4317).
 unsafe fn fg_covers(bar: HWND, fg: HWND) -> FgObservation {
-    if !fullscreen_identity_allowed(bar, fg) { return FgObservation::default(); }
+    if !fullscreen_identity_allowed(bar, fg) { return FgObservation::default().reason(1); }
     if let Some(hold) = minimized_fullscreen_result(IsIconic(fg) != 0, fg as isize == FS_WND.get()) {
         // Not the parked monitor.
         let monitors = if hold { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
-        return FgObservation { monitors, ..Default::default() };
+        return FgObservation { monitors, ..Default::default() }.reason(if hold { 2 } else { 3 });
     }
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = zeroed();
@@ -222,14 +199,14 @@ unsafe fn fg_covers(bar: HWND, fg: HWND) -> FgObservation {
     let style = GetWindowLongW(fg, GWL_STYLE) as u32;
     let zoomed = IsZoomed(fg) != 0;
     let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
-    if is_capture_overlay(exs) { return FgObservation::default(); }
+    if is_capture_overlay(exs) { return FgObservation::default().reason(4); }
     let mut quns = 0;
     if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && GetForegroundWindow() == fg && super::exclusive::quns_counts(quns, style, true) {
         let covered = window_covered_monitors(fg, &mons);
         let remember = !covered.is_empty();
         let previously_tracked = fg as isize == FS_WND.get() && FS_MON.with_borrow(|v| !v.is_empty());
         if super::rules::quns_has_window_evidence(!covered.is_empty(), cached_exclusive_ownership(), previously_tracked) {
-            return FgObservation::fullscreen(with_own_monitor(covered, m), remember);
+            return FgObservation::fullscreen(with_own_monitor(covered, m), remember).reason(5);
         }
     }
     // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
@@ -252,14 +229,14 @@ unsafe fn fg_covers(bar: HWND, fg: HWND) -> FgObservation {
         && (exs & (WS_EX_TOOLWINDOW | WS_EX_LAYERED) != 0
             || !GetWindow(fg, GW_OWNER).is_null() || exs & 0x0020_0000 != 0 || style & WS_CAPTION != WS_CAPTION);
     if capture || qq_shot {
-        return FgObservation::default();
+        return FgObservation::default().reason(6);
     }
     if fs {
-        FgObservation::fullscreen(covered, true)
+        FgObservation::fullscreen(covered, true).reason(7)
     } else if fg as isize == FS_WND.get() && !bare(style) {
-        FgObservation { tracking: TrackingUpdate::ClearMonitors, ..Default::default() }
+        FgObservation { tracking: TrackingUpdate::ClearMonitors, ..Default::default() }.reason(8)
     } else {
-        FgObservation::default()
+        FgObservation::default().reason(8)
     }
 }
 
@@ -486,6 +463,7 @@ fn with_own_monitor(mut covered: Vec<RECT>, own: RECT) -> Vec<RECT> {
 #[cfg(test)]
 mod cover_tests {
     use super::*;
+use super::tracking::{FgObservation, TrackingUpdate};
 
     #[test]
     fn fullscreen_sample_never_assigns_discord_evidence_to_desktop() {
