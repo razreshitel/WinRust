@@ -16,7 +16,6 @@ pub(super) unsafe fn finish_drag(hwnd: HWND, x: i32, y: i32, inside: bool) -> bo
             let (mut cards, to) = PV.with_borrow(|p| (p.cards.clone(), card_at(&p.rects, x, y)));
             let from = cards.iter().position(|c| c.window_hwnd() == Some(source));
             if to.is_some_and(|k| move_card(&mut cards, source, k)) && let Some(f) = from {
-                crate::buttons::order_previews(&cards.iter().filter_map(PreviewCard::window_hwnd).collect::<Vec<_>>());
                 super::drag_animation::settle(hwnd, Some((f, to.unwrap())));
             } else {
                 super::drag_animation::settle(hwnd, None);

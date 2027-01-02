@@ -2,8 +2,8 @@
 
 use super::*;
 use super::preview_click::finish_drag;
-use super::icons::Thumbnail;
-use super::preview_state::{begin_drag, DRAG_CARD, PV, PV_AWAY, PV_HOLD, PVWND, PreviewHold, PvState};
+use super::drag_clip::ClipThumb;
+use super::preview_state::{begin_drag, DRAG_CARD, PV, PV_AWAY, PV_HOLD, PreviewHold, PvState};
 
 pub(super) const DRAG_TIMER: usize = 0xD6A6;
 
@@ -16,14 +16,7 @@ struct Visual {
     source: usize,
     slot: usize,
     settle: Option<Settlement>,
-    base_thumbs: Vec<Vec<Option<RECT>>>,
-    lift: Option<Thumbnail>,
-}
-
-impl Drop for Visual {
-    fn drop(&mut self) {
-        if let Some(thumb) = self.lift.take() { unsafe { DwmUnregisterThumbnail(thumb.id); } }
-    }
+    clips: Vec<Vec<Option<ClipThumb>>>,
 }
 
 thread_local! {
@@ -94,20 +87,33 @@ pub(super) fn up() -> bool {
     LATE_UP.take()
 }
 
-unsafe fn lift_thumbnail(hwnd: HWND, source: HWND, dest: RECT) -> Option<Thumbnail> {
-    let mut id = 0isize;
-    if DwmRegisterThumbnail(hwnd, source, &mut id) != 0 { return None; }
-    let props = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY | windows_sys::Win32::Graphics::Dwm::DWM_TNP_OPACITY, rcDestination: dest, opacity: 255, fVisible: 1, fSourceClientAreaOnly: 0, ..zeroed() };
-    if DwmUpdateThumbnailProperties(id, &props) < 0 {
-        DwmUnregisterThumbnail(id);
-        None
-    } else { Some(Thumbnail { id, destination: dest }) }
+unsafe fn visual(p: &PvState, source: usize) -> Option<Visual> {
+    let mut clips = Vec::with_capacity(p.cards.len());
+    for (k, card) in p.cards.iter().enumerate() {
+        let mut group = Vec::new();
+        for (j, thumb) in p.thumbs.get(k).into_iter().flatten().enumerate() {
+            let clip = if let Some(thumb) = thumb {
+                let w = match card {
+                    super::preview_state::PreviewCard::Window(w) => *w,
+                    super::preview_state::PreviewCard::Group { members, .. } => members.get(j)?.0,
+                };
+                Some(ClipThumb::new(thumb, w)?)
+            } else { None };
+            group.push(clip);
+        }
+        clips.push(group);
+    }
+    Some(Visual { current: p.rects.clone(), targets: p.rects.clone(), source, slot: source, settle: None, clips })
 }
 
-unsafe fn visual(p: &PvState, source: usize) -> Visual {
-    let base_thumbs: Vec<Vec<Option<RECT>>> = p.thumbs.iter().map(|ts| ts.iter().map(|t| t.as_ref().map(|t| t.destination)).collect()).collect();
-    let lift = p.cards[source].window_hwnd().and_then(|w| base_thumbs.get(source)?.first().copied().flatten().and_then(|dest| lift_thumbnail(PVWND.get(), w, dest)));
-    Visual { current: p.rects.clone(), targets: p.rects.clone(), source, slot: source, settle: None, base_thumbs, lift }
+unsafe fn restore_visual(p: &mut PvState, v: &mut Visual) -> bool {
+    let mut ok = true;
+    for (clips, thumbs) in v.clips.iter_mut().zip(&mut p.thumbs) {
+        for (clip, thumb) in clips.iter_mut().zip(thumbs) {
+            if let Some(clip) = clip { ok &= clip.restore(thumb); }
+        }
+    }
+    ok
 }
 
 fn reorder<T>(items: &mut Vec<T>, from: usize, to: usize) {
@@ -138,7 +144,8 @@ pub(super) unsafe fn point(x: i32, y: i32) {
         let Some(source) = p.cards.iter().position(|c| c.window_hwnd() == Some(drag.source)) else { return; };
         let over = card_at(&p.rects, x, y).filter(|&k| p.cards[k].window_hwnd().is_some());
         VISUAL.with_borrow_mut(|v| {
-            let v = v.get_or_insert_with(|| visual(p, source));
+            if v.is_none() { *v = visual(p, source); }
+            let Some(v) = v.as_mut() else { drag.cancelled = true; DRAG_CARD.set(Some(drag)); return; };
             v.slot = over.unwrap_or(v.slot);
             v.targets = slots(&p.rects, source, v.slot);
             let (dx, dy) = drag.displacement(x, y);
@@ -158,7 +165,7 @@ pub(super) unsafe fn settle(hwnd: HWND, movement: Option<(usize, usize)>) {
         VISUAL.with_borrow_mut(|v| {
             if v.is_none() {
                 let Some((source, _)) = movement else { return; };
-                *v = Some(visual(p, source));
+                *v = visual(p, source);
             }
             let Some(v) = v.as_mut() else { return; };
             v.targets = movement.map_or_else(|| p.rects.clone(), |(from, to)| slots(&p.rects, from, to));
@@ -168,49 +175,68 @@ pub(super) unsafe fn settle(hwnd: HWND, movement: Option<(usize, usize)>) {
     InvalidateRect(hwnd, null(), 0);
 }
 
-unsafe fn reposition(thumb: &mut Thumbnail, dest: RECT) {
-    if same_origin(thumb.destination, dest) { return; }
-    let props = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION, rcDestination: dest, ..zeroed() };
-    if DwmUpdateThumbnailProperties(thumb.id, &props) >= 0 { thumb.destination = dest; }
-}
-
 unsafe fn advance(hwnd: HWND, immediate: bool) {
     let mut complete = None;
     let mut changed = false;
+    let mut failed = false;
+    let mut hide = false;
+    let mut persist = None;
     PV.with_borrow_mut(|p| {
-        VISUAL.with_borrow_mut(|v| {
-            let Some(v) = v.as_mut() else { return; };
-            if v.current.len() != p.rects.len() { return; }
-            for k in 0..v.current.len() {
-                let old = v.current[k];
-                let next = if immediate { v.targets[k] } else { ease_rect(old, v.targets[k]) };
-                changed |= !same_origin(old, next);
-                v.current[k] = next;
-                let dx = next.left - p.rects[k].left;
-                let dy = next.top - p.rects[k].top;
-                for (j, thumb) in p.thumbs.get_mut(k).into_iter().flatten().enumerate() {
-                    if let (Some(thumb), Some(Some(base))) = (thumb.as_mut(), v.base_thumbs.get(k).and_then(|ts| ts.get(j))) {
-                        reposition(thumb, rect_shift(*base, dx, dy));
-                    }
-                }
-                if k == v.source {
-                    if let (Some(lift), Some(Some(base))) = (v.lift.as_mut(), v.base_thumbs.get(k).and_then(|ts| ts.first())) {
-                        reposition(lift, rect_shift(*base, dx, dy));
+        VISUAL.with_borrow_mut(|slot| {
+            let Some(v) = slot.as_mut() else { return; };
+            let next: Vec<_> = v.current.iter().zip(&v.targets).map(|(&old, &target)| if immediate { target } else { ease_rect(old, target) }).collect();
+            if next.len() != p.rects.len() || v.clips.len() != p.rects.len() || p.thumbs.len() != next.len() || v.source >= next.len() {
+                failed = true;
+            } else {
+                'cards: for (k, (clips, thumbs)) in v.clips.iter_mut().zip(&mut p.thumbs).enumerate() {
+                    if clips.len() != thumbs.len() { failed = true; break; }
+                    let covers: Vec<_> = if k == v.source { vec![] } else {
+                        next.iter().enumerate().filter(|(i, _)| *i > k && *i != v.source).map(|(_, r)| *r).chain(std::iter::once(next[v.source])).collect()
+                    };
+                    let dx = next[k].left - p.rects[k].left;
+                    let dy = next[k].top - p.rects[k].top;
+                    for (clip, thumb) in clips.iter_mut().zip(thumbs) {
+                        if let (Some(clip), Some(thumb)) = (clip, thumb.as_mut()) {
+                            let full = rect_shift(clip.base, dx, dy);
+                            if !clip.apply(hwnd, thumb, full, &covers) {
+                                failed = true;
+                                break 'cards;
+                            }
+                        }
                     }
                 }
             }
-            if v.current.iter().zip(&v.targets).all(|(&a, &b)| same_origin(a, b)) {
-                complete = v.settle.take();
+            if !failed {
+                changed = v.current.iter().zip(&next).any(|(&a, &b)| !same_origin(a, b));
+                v.current = next;
+                if v.current.iter().zip(&v.targets).all(|(&a, &b)| same_origin(a, b)) && v.settle.is_some() {
+                    for clip in v.clips.iter_mut().flatten().flatten() {
+                        if !clip.clear_extras() { failed = true; }
+                    }
+                    if !failed { complete = v.settle.take(); }
+                }
+            }
+            if failed {
+                hide = !restore_visual(p, v);
+                *slot = None;
+                if let Some(mut drag) = DRAG_CARD.get() {
+                    drag.cancelled = true;
+                    DRAG_CARD.set(Some(drag));
+                }
             }
         });
-        if let Some(Settlement::Commit(from, to)) = complete { commit(p, from, to); }
+        if let Some(Settlement::Commit(from, to)) = complete {
+            commit(p, from, to);
+            persist = Some(p.cards.iter().filter_map(|c| c.window_hwnd()).collect::<Vec<_>>());
+        }
     });
     if complete.is_some() {
-        // Preserve live thumbnails.
         VISUAL.set(None);
         changed = true;
     }
-    if changed { InvalidateRect(hwnd, null(), 0); }
+    if let Some(wins) = persist { crate::buttons::order_previews(&wins); }
+    if hide { hide_preview(); }
+    else if changed || failed { InvalidateRect(hwnd, null(), 0); }
 }
 
 pub(super) unsafe fn tick(hwnd: HWND) {
@@ -243,6 +269,7 @@ pub(super) unsafe fn tick(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::icons::Thumbnail;
     fn rect(x: i32) -> RECT { RECT { left: x, right: x + 120, top: 0, bottom: 100 } }
     #[test]
     fn preview_slots_follow_drop_order() {
