@@ -1,0 +1,63 @@
+name: validate PhotoView WIC and search launcher
+on:
+  push:
+    branches: [alex/ci-photo-wic-fb58c008]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'razreshitel/WinRust' && github.ref == 'refs/heads/alex/ci-photo-wic-fb58c008'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [photo, search-launcher]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0ff28fe3097fbbd259560b8f29b26d29fd8355ef
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '0ff28fe3097fbbd259560b8f29b26d29fd8355ef') { throw 'Unexpected revision' }
+          git diff --check fb58c008..HEAD
+          python -X utf8 scripts/check-adr-lines.py --base fb58c008
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Check packages and build release binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $group = '${{ matrix.group }}'
+          $out = Join-Path $PWD 'validated-bin'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          if ($group -eq 'photo') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -p photoview
+            if ($LASTEXITCODE) { throw 'PhotoView checks failed' }
+            cargo test --locked --release -p photoview decodes_png_and_composites_alpha_over_background
+            if ($LASTEXITCODE) { throw 'PhotoView WIC regression failed' }
+            cargo build --locked --release -p photoview
+            if ($LASTEXITCODE) { throw 'PhotoView release failed' }
+            Copy-Item 'target/release/photoview.exe' $out
+          } else {
+            Push-Location plugins/rust-search
+            cargo clippy --locked --all-targets -- -D warnings
+            if ($LASTEXITCODE) { throw 'Search Clippy failed' }
+            cargo test --locked
+            if ($LASTEXITCODE) { throw 'Search tests failed' }
+            cargo build --locked --release --bin rs-launcher
+            if ($LASTEXITCODE) { throw 'Search launcher release failed' }
+            Copy-Item 'target/release/rs-launcher.exe' $out
+            Pop-Location
+          }
+          Get-ChildItem $out -Filter *.exe | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-${{ matrix.group }}-0ff28fe3
+          path: validated-bin/*.exe
+          if-no-files-found: error
