@@ -152,9 +152,9 @@ pub(crate) fn windows_promoted() -> Option<Vec<String>> {
         .collect();
     (!shown.is_empty()).then_some(shown)
 }
-/// True when the chevron has something to show: at least one tray icon lives only in its flyout.
+/// Chevron or drop target.
 pub(crate) fn chevron_shown() -> bool {
-    !second::hides().tray && with_tray(|icons, shown, all| !all && icons.iter().any(|x| !x.hidden && !kept(x, shown, all)))
+    !second::hides().tray && (super::drag::exposes_chevron() || with_tray(|icons, shown, all| !all && icons.iter().any(|x| !x.hidden && !kept(x, shown, all))))
 }
 
 /// Bar slots of the tray: the icons kept on the bar, plus the chevron when it is shown.
@@ -163,7 +163,7 @@ pub(crate) fn tray_count() -> usize {
     // Layout needs only the slot count. Leave both saved orders untouched.
     with_tray(|icons, shown, all| {
         let mut count = 0;
-        let mut overflow = false;
+        let mut overflow = super::drag::exposes_chevron();
         for icon in icons.iter().filter(|x| !x.hidden) {
             if kept(icon, shown, all) { count += 1; } else { overflow = true; }
         }

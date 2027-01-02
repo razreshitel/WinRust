@@ -41,6 +41,16 @@ thread_local! {
 
 pub(crate) fn active() -> bool { PRESS.with_borrow(Option::is_some) }
 
+pub(super) fn exposes_chevron() -> bool {
+    PRESS.with_borrow(|p| p.as_ref().is_some_and(|p| p.zone == Zone::Bar && p.moved))
+}
+
+unsafe fn redraw_bar() {
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() { InvalidateRect(bar, null(), 0); }
+    second::invalidate();
+}
+
 fn owns(icon: &TIcon, press: &Press) -> bool {
     icon.visibility_key == press.key && (icon.hwnd, icon.uid, icon.guid, icon.pid) == press.owner
 }
@@ -136,6 +146,7 @@ unsafe fn track_point(src: HWND, pt: POINT) -> bool {
             if let Some(p) = state.as_mut().filter(|p| p.src == src) { p.ghost = w; true } else { false }
         });
         if !saved && !w.is_null() { DestroyWindow(w); }
+        if exposes_chevron() { redraw_bar(); }
     } else if !ghost.is_null() {
         SetWindowPos(ghost, HWND_TOPMOST, pt.x + 8, pt.y + 8, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     }
@@ -151,7 +162,10 @@ unsafe fn cleanup(p: Press) {
     KillTimer(p.src, TIMER);
     if !p.ghost.is_null() { DestroyWindow(p.ghost); }
     if GetCapture() == p.src { ReleaseCapture(); }
-    if p.zone == Zone::Bar { crate::drop_target::bar_press(false); }
+    if p.zone == Zone::Bar {
+        crate::drop_target::bar_press(false);
+        if p.moved { redraw_bar(); }
+    }
 }
 
 pub(crate) unsafe fn cancel(src: HWND) {
@@ -191,10 +205,9 @@ fn reorder_over(source: &str, target: usize) {
 }
 
 unsafe fn finish_at(src: HWND, pt: POINT) {
-    if !PRESS.with_borrow(|p| p.as_ref().is_some_and(|p| p.src == src)) { return; }
+    let Some(target) = PRESS.with_borrow(|state| state.as_ref().filter(|p| p.src == src).map(|p| target(p, pt))) else { return; };
     let Some(p) = PRESS.take() else { return; };
     let moved = p.moved || passed(p.at, pt, p.threshold);
-    let target = target(&p, pt);
     let source = if p.zone == Zone::Bar { bar_idx() } else { over_idx() };
     let info = TAPPS.with_borrow(|icons| source.iter().find_map(|&i| {
         let t = &icons[i];
@@ -269,6 +282,110 @@ mod tests {
             assert_eq!((decoded.x, decoded.y), (20, 30));
             DestroyWindow(bar);
             DestroyWindow(popup);
+        }
+    }
+
+    #[test]
+    fn first_hide_has_a_temporary_drop_slot() {
+        let icon = TIcon {
+            hwnd: null_mut(), uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0, hidden: false,
+            standard_tip: false, tip: String::new(), key: "fixture.exe".into(),
+            visibility_key: "7:fixture.exe".into(), overflow_key: "7:fixture.exe".into(),
+        };
+        let prior_icons = TAPPS.replace(vec![icon]);
+        let prior_shown = SHOWN.replace(Some(vec!["fixture.exe".into()]));
+        let prior_all = TEST_SHOW_ALL.get();
+        let prior_press = PRESS.take();
+        for all in [false, true] {
+            TEST_SHOW_ALL.set(Some(all));
+            let original = SHOWN.with_borrow(Clone::clone);
+            assert!(!chevron_shown());
+            assert_eq!(tray_count(), 1);
+            let press = Press {
+                src: null_mut(), zone: Zone::Bar, key: "7:fixture.exe".into(),
+                owner: (null_mut(), 7, [0; 16], 0), at: POINT::default(), threshold: 4,
+                moved: false, start: 0, ghost: null_mut(),
+            };
+            PRESS.set(Some(press));
+            assert!(!chevron_shown());
+            PRESS.with_borrow_mut(|p| p.as_mut().unwrap().moved = true);
+            assert!(chevron_shown());
+            assert_eq!(tray_count(), 2);
+            assert!(over_idx().is_empty());
+            assert_eq!(bar_idx(), [0]);
+            assert_eq!(decide(Zone::Bar, true, Some(Target { zone: Zone::Bar, icon: None }), false), Action::Move);
+            PRESS.take();
+            assert!(!chevron_shown());
+            assert_eq!(tray_count(), 1);
+            assert_eq!(SHOWN.with_borrow(Clone::clone), original);
+        }
+        PRESS.set(prior_press);
+        TEST_SHOW_ALL.set(prior_all);
+        SHOWN.set(prior_shown);
+        TAPPS.set(prior_icons);
+    }
+
+    #[test]
+    fn native_first_hide_and_restore_cross_boundary() {
+        unsafe {
+            let make = |x, y, w, h| CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(),
+                WS_POPUP | WS_VISIBLE, x, y, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            let (w, h) = if vert() { (85, 1000) } else { (1000, 85) };
+            let (bar, popup) = (make(-28000, -26000, w, h), make(-28000, -25000, 330, 180));
+            assert!(!bar.is_null() && !popup.is_null());
+            let prior_bar = BAR.swap(bar as isize, Relaxed);
+            let prior_fly = TRAYFLY.replace(null_mut());
+            let app = TIcon {
+                hwnd: popup, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: 0, ver: 0, hidden: false,
+                standard_tip: false, tip: String::new(), key: "fixture.exe".into(),
+                visibility_key: "7:fixture.exe".into(), overflow_key: "7:fixture.exe".into(),
+            };
+            let icons = TAPPS.replace(vec![app]);
+            let shown = SHOWN.replace(Some(vec!["fixture.exe".into()]));
+            let all = TEST_SHOW_ALL.replace(Some(false));
+            let path = std::env::temp_dir().join(format!("WinRust-first-hide-{}.txt", std::process::id()));
+            let prior_file = super::super::order::TEST_SHOWN_FILE.replace(Some(path.clone()));
+            let encode = |p: POINT| ((p.x as u16 as usize) | ((p.y as u16 as usize) << 16)) as LPARAM;
+            let center = |r: RECT| POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+            let bar_slot = |slot| {
+                let mut client = RECT::default();
+                assert_ne!(GetClientRect(bar, &mut client), 0);
+                let grid = side_titles().then(|| Rows::side(client.right, tray_count()));
+                center(slot_bounds(client, client_layout(client).apps.0, slot, grid))
+            };
+            assert!(!chevron_shown());
+            let first = bar_slot(0);
+            assert!(begin_bar(bar, TAPP + 1, encode(first)));
+            let moved = POINT { x: first.x + 15, y: first.y + 15 };
+            assert!(track(bar, encode(moved)));
+            assert!(chevron_shown());
+            let arrow = bar_slot(0);
+            assert_eq!(hit(bar, arrow.x, arrow.y), TAPP);
+            assert!(!path.exists());
+            release(bar, encode(arrow));
+            assert_eq!(over_idx(), [0]);
+            assert!(bar_idx().is_empty());
+            assert!(std::fs::read_to_string(&path).unwrap().ends_with("-7:fixture.exe"));
+            let from = center(overflow_icon_bounds(0, 1));
+            assert!(begin(popup, Zone::Overflow, 0, encode(from), 4));
+            let mut drop = bar_slot(0);
+            assert_ne!(ClientToScreen(bar, &mut drop), 0);
+            assert_ne!(ScreenToClient(popup, &mut drop), 0);
+            assert!(track(popup, encode(drop)));
+            release(popup, encode(drop));
+            assert_eq!(bar_idx(), [0]);
+            assert!(over_idx().is_empty());
+            assert!(!chevron_shown());
+            assert!(std::fs::read_to_string(&path).unwrap().ends_with("+7:fixture.exe"));
+            super::super::order::TEST_SHOWN_FILE.set(prior_file);
+            std::fs::remove_file(path).unwrap();
+            TEST_SHOW_ALL.set(all);
+            SHOWN.set(shown);
+            TAPPS.set(icons);
+            TRAYFLY.set(prior_fly);
+            BAR.store(prior_bar, Relaxed);
+            DestroyWindow(popup);
+            DestroyWindow(bar);
         }
     }
 
