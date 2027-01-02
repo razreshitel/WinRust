@@ -97,12 +97,47 @@ fn coherent_foreground<T: Copy + Eq, R: Default>(mut foreground: impl FnMut() ->
     if foreground() == second { (second, result) } else { (second, R::default()) }
 }
 
+#[derive(Default)]
+enum TrackingUpdate {
+    #[default]
+    Keep,
+    Replace,
+    ClearMonitors,
+}
+
+#[derive(Default)]
+struct FgObservation {
+    monitors: Vec<RECT>,
+    tracking: TrackingUpdate,
+    remember: bool,
+}
+
+impl FgObservation {
+    fn fullscreen(monitors: Vec<RECT>, remember: bool) -> Self {
+        Self { monitors, tracking: TrackingUpdate::Replace, remember }
+    }
+
+    unsafe fn commit(self, fg: HWND) -> Vec<RECT> {
+        match self.tracking {
+            TrackingUpdate::Keep => {},
+            TrackingUpdate::Replace => {
+                FS_WND.set(fg as isize);
+                FS_MON.with_borrow_mut(|v| *v = self.monitors.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
+            },
+            TrackingUpdate::ClearMonitors => FS_MON.with_borrow_mut(|v| v.clear()),
+        }
+        if self.remember { super::shrunk::note_fullscreen(fg); }
+        self.monitors
+    }
+}
+
 /// Every monitor a fullscreen window covers: the foreground one's, and those of windows seen fullscreen that still are.
 /// A window spanning several monitors (mstsc with "use all my monitors") counts on each monitor its rect covers whole,
 /// not only on the one `MonitorFromWindow` names for it (#4317).
 pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
     thread_local!(static HELD: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) });
-    let (fg, now) = coherent_foreground(|| GetForegroundWindow(), |w| fg_covers(bar, w));
+    let (fg, observation) = coherent_foreground(|| GetForegroundWindow(), |w| fg_covers(bar, w));
+    let now = observation.commit(fg);
     let desktop = fg.is_null() || fg == GetShellWindow() || desktop_class(fg);
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     let mut fmi: MONITORINFO = zeroed();
@@ -164,16 +199,17 @@ unsafe fn fullscreen_identity_allowed(bar: HWND, w: HWND) -> bool {
 }
 
 /// Every monitor the foreground window covers whole (a spanning window covers several, #4317).
-pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
-    if !fullscreen_identity_allowed(bar, fg) { return Vec::new(); }
+unsafe fn fg_covers(bar: HWND, fg: HWND) -> FgObservation {
+    if !fullscreen_identity_allowed(bar, fg) { return FgObservation::default(); }
     if let Some(hold) = minimized_fullscreen_result(IsIconic(fg) != 0, fg as isize == FS_WND.get()) {
         // Not the parked monitor.
-        return if hold { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
+        let monitors = if hold { FS_MON.with_borrow(|v| v.iter().map(|&a| second::rect(a)).collect()) } else { Vec::new() };
+        return FgObservation { monitors, ..Default::default() };
     }
     let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(fg_mon, &mut mi) == 0 { return Vec::new(); }
+    if GetMonitorInfoW(fg_mon, &mut mi) == 0 { return FgObservation::default(); }
     let m = mi.rcMonitor;
     let mons = all_monitors(fg_mon);
     // A fullscreen game brought back with Alt+Tab gets the foreground while still minimized and only then switches the screen
@@ -186,17 +222,14 @@ pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
     let style = GetWindowLongW(fg, GWL_STYLE) as u32;
     let zoomed = IsZoomed(fg) != 0;
     let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
-    if is_capture_overlay(exs) { return Vec::new(); }
+    if is_capture_overlay(exs) { return FgObservation::default(); }
     let mut quns = 0;
     if windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut quns) >= 0 && quns == 3 && GetForegroundWindow() == fg && super::exclusive::quns_counts(quns, style, true) {
         let covered = window_covered_monitors(fg, &mons);
-        if !covered.is_empty() { super::shrunk::note_fullscreen(fg); }
+        let remember = !covered.is_empty();
         let previously_tracked = fg as isize == FS_WND.get() && FS_MON.with_borrow(|v| !v.is_empty());
         if super::rules::quns_has_window_evidence(!covered.is_empty(), cached_exclusive_ownership(), previously_tracked) {
-            let covered = with_own_monitor(covered, m);
-            FS_WND.set(fg as isize);
-            FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
-            return covered;
+            return FgObservation::fullscreen(with_own_monitor(covered, m), remember);
         }
     }
     // a maximized window that fills the screen under the macOS dock is an app, not a game: the dock decides for itself.
@@ -219,16 +252,15 @@ pub(super) unsafe fn fg_covers(bar: HWND, fg: HWND) -> Vec<RECT> {
         && (exs & (WS_EX_TOOLWINDOW | WS_EX_LAYERED) != 0
             || !GetWindow(fg, GW_OWNER).is_null() || exs & 0x0020_0000 != 0 || style & WS_CAPTION != WS_CAPTION);
     if capture || qq_shot {
-        return Vec::new();
+        return FgObservation::default();
     }
     if fs {
-        FS_WND.set(fg as isize);
-        FS_MON.with_borrow_mut(|v| *v = covered.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
-        super::shrunk::note_fullscreen(fg);
+        FgObservation::fullscreen(covered, true)
     } else if fg as isize == FS_WND.get() && !bare(style) {
-        FS_MON.with_borrow_mut(|v| v.clear());
+        FgObservation { tracking: TrackingUpdate::ClearMonitors, ..Default::default() }
+    } else {
+        FgObservation::default()
     }
-    if fs { covered } else { Vec::new() }
 }
 
 /// A game switching into fullscreen leaves the screen without any foreground window for a moment, again and again until it
@@ -475,6 +507,54 @@ mod cover_tests {
         assert_eq!(coherent_foreground(|| stable.next().unwrap(), |w| vec![w]), (11, vec![11]));
         let mut churn = [11, 22, 33].into_iter();
         assert_eq!(coherent_foreground(|| churn.next().unwrap(), |w| vec![w]), (22, Vec::new()));
+    }
+
+    #[test]
+    fn discarded_secondary_observation_cannot_delay_primary_exit() {
+        let primary = [0, 0, 2560, 1440];
+        let secondary = [2560, 350, 4480, 1430];
+        FS_WND.set(11);
+        FS_MON.set(vec![primary]);
+        let mut foreground = [22, 33, 33].into_iter();
+        let (fg, observation) = coherent_foreground(|| foreground.next().unwrap(), |w| {
+            if w == 22 { FgObservation::fullscreen(vec![second::rect(secondary)], false) }
+            else { FgObservation::default() }
+        });
+        assert_eq!(fg, 33);
+        assert!(unsafe { observation.commit(fg as HWND) }.is_empty());
+        assert_eq!(FS_WND.get(), 11);
+        assert!(FS_MON.with_borrow(|v| v.contains(&primary)));
+        assert!(crate::fullscreen::rules::ordinary_front_confirmed(false, 0));
+        assert!(![secondary].contains(&primary));
+        FS_WND.set(0);
+        FS_MON.set(Vec::new());
+    }
+
+    #[test]
+    fn only_coherent_observations_replace_or_clear_tracking() {
+        let primary = [0, 0, 2560, 1440];
+        let secondary = [2560, 350, 4480, 1430];
+        FS_WND.set(11);
+        FS_MON.set(vec![primary]);
+        let mut churn = [11, 22, 33].into_iter();
+        let (fg, observation) = coherent_foreground(|| churn.next().unwrap(), |w| {
+            if w == 11 { FgObservation { tracking: TrackingUpdate::ClearMonitors, ..Default::default() } }
+            else { FgObservation::fullscreen(vec![second::rect(secondary)], false) }
+        });
+        assert!(unsafe { observation.commit(fg as HWND) }.is_empty());
+        assert_eq!(FS_WND.get(), 11);
+        assert_eq!(FS_MON.with_borrow(|v| v.clone()), vec![primary]);
+        let mut stable = [22, 22].into_iter();
+        let (fg, observation) = coherent_foreground(|| stable.next().unwrap(), |_| FgObservation::fullscreen(vec![second::rect(secondary)], false));
+        assert_eq!(unsafe { observation.commit(fg as HWND) }.len(), 1);
+        assert_eq!(FS_WND.get(), 22);
+        assert_eq!(FS_MON.with_borrow(|v| v.clone()), vec![secondary]);
+        let mut stable = [22, 22].into_iter();
+        let (fg, observation) = coherent_foreground(|| stable.next().unwrap(), |_| FgObservation { tracking: TrackingUpdate::ClearMonitors, ..Default::default() });
+        assert!(unsafe { observation.commit(fg as HWND) }.is_empty());
+        assert_eq!(FS_WND.get(), 22);
+        assert!(FS_MON.with_borrow(|v| v.is_empty()));
+        FS_WND.set(0);
     }
 
     #[test]
