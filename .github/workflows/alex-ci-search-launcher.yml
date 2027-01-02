@@ -1,0 +1,42 @@
+name: validated search launcher
+on:
+  push:
+    branches: [alex/ci-search-launcher-fb58c008]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'razreshitel/WinRust' && github.ref == 'refs/heads/alex/ci-search-launcher-fb58c008'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fb58c0081c772f5cc6fd6d56e4b8a9a0e8198249
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'fb58c0081c772f5cc6fd6d56e4b8a9a0e8198249') { throw 'Unexpected revision' }
+          git diff --check 38324811..HEAD
+      - name: Test and build search launcher
+        shell: pwsh
+        working-directory: plugins/rust-search
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'Rust Search Clippy failed' }
+          cargo test --locked
+          if ($LASTEXITCODE) { throw 'Rust Search tests failed' }
+          cargo build --locked --release --bin rs-launcher
+          if ($LASTEXITCODE) { throw 'Rust Search launcher build failed' }
+          Get-FileHash target/release/rs-launcher.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-search-launcher-fb58c008
+          path: plugins/rust-search/target/release/rs-launcher.exe
+          if-no-files-found: error
