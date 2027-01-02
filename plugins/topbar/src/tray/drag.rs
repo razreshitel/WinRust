@@ -327,6 +327,15 @@ mod tests {
 
     #[test]
     fn native_first_hide_and_restore_cross_boundary() {
+        const CHILD: &str = "WINRUST_TRAY_FIRST_HIDE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["native_first_hide_and_restore_cross_boundary", "--test-threads=1"])
+                .env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
         unsafe {
             let make = |x, y, w, h| CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(),
                 WS_POPUP | WS_VISIBLE, x, y, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());

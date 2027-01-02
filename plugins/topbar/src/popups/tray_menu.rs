@@ -174,6 +174,71 @@ pub(super) unsafe fn poll(flyout: HWND) {
 mod tests {
     use super::*;
     #[test]
+    fn native_external_context_popup_lifetime() {
+        const CHILD: &str = "WINRUST_CONTEXT_POPUP_TEST_CHILD";
+        if let Some(dir) = std::env::var_os(CHILD).map(std::path::PathBuf::from) {
+            unsafe {
+                let owner = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(),
+                    WS_POPUP, -28000, -26000, 50, 50, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+                assert!(!owner.is_null());
+                let menu = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), null(),
+                    WS_POPUP | WS_VISIBLE, -28000, -25000, 140, 100, owner, null_mut(), GetModuleHandleW(null()), null());
+                assert!(!menu.is_null());
+                std::fs::write(dir.join("ready"), format!("{} {}", owner as usize, menu as usize)).unwrap();
+                for _ in 0..200 {
+                    if dir.join("stop").exists() { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                DestroyWindow(menu);
+                DestroyWindow(owner);
+            }
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("WinRust-context-popup-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["native_external_context_popup_lifetime", "--test-threads=1"])
+            .env(CHILD, &dir).spawn().unwrap();
+        let mut handles = None;
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(dir.join("ready")) {
+                let ids: Vec<_> = text.split_whitespace().filter_map(|s| s.parse::<usize>().ok()).collect();
+                if ids.len() == 2 { handles = Some((ids[0] as HWND, ids[1] as HWND)); break; }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let detected = handles.and_then(|(owner, menu)| unsafe {
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(owner, &mut pid);
+            if pid == 0 || pid == std::process::id() || pid != child.id() { return None; }
+            let r = rect(menu)?;
+            let anchor = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+            let session = Session { owner, pid, tid, helper: 0, helper_tid: 0, candidate: null_mut(), anchor,
+                buttons: 0, life: Lifetime { until: OPEN_WAIT, ..Lifetime::default() } };
+            let mut search = Search { session, cursor: anchor, count: 0, inside: false, helper: 0, helper_tid: 0 };
+            scan(menu, &mut search as *mut Search as LPARAM);
+            Some(search)
+        });
+        std::fs::write(dir.join("stop"), "").unwrap();
+        let status = child.wait().unwrap();
+        let _ = std::fs::remove_file(dir.join("ready"));
+        std::fs::remove_file(dir.join("stop")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(status.success());
+        let mut search = detected.expect("external popup not visible");
+        assert_eq!(search.count, 1);
+        assert!(search.inside);
+        let mut life = search.session.life;
+        assert_eq!(life.step(OPEN_WAIT + 1, true, false, false), Poll::Keep);
+        let (_, menu) = handles.unwrap();
+        search.count = 0;
+        unsafe { scan(menu, &mut search as *mut Search as LPARAM); }
+        assert_eq!(search.count, 0);
+        assert_eq!(life.step(OPEN_WAIT + 2, false, false, false), Poll::Keep);
+        assert_eq!(life.step(OPEN_WAIT + 2 + CLOSE_WAIT, false, false, false), Poll::Dismiss);
+    }
+
+    #[test]
     fn transient_foreground_does_not_consume_wait() {
         let mut life = Lifetime { until: 1500, ..Lifetime::default() };
         assert_eq!(life.step(20, false, false, false), Poll::Keep);
